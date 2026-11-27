@@ -3,9 +3,7 @@
 export type { Tier } from '../core/show'
 export { MY_TIER_WORD, TIER_NAME, TIER_QUIET, TIER_SHAPE } from '../core/show'
 export type { MachineStyle } from '../core/show'
-export type { BallColor, Glow, Rarity } from '../core/prizes'
 import type { Tier } from '../core/show'
-import type { Rarity } from '../core/prizes'
 
 // 段階の色: 青 緑 赤 金。虹（4）は単色ではなく RAINBOW のグラデーションで描く
 export const TIER_COLOR: Readonly<Record<Tier, string>> = {
@@ -24,20 +22,6 @@ export const GOLD = ['#f5c542', '#ffe08a', '#fff4cc', '#d9a520'] as const
 export const RAINBOW_CSS =
   'conic-gradient(from 0deg, #ff5a5a, #ffb84d, #fff15a, #5aff8c, #5ad2ff, #a85aff, #ff5a5a)'
 export const RAINBOW_FACE_CSS = 'linear-gradient(90deg, #ff5a5a, #ffb84d, #fff15a, #5aff8c, #5ad2ff, #a85aff)'
-
-export const RARITY_COLOR: Readonly<Record<Rarity, string>> = {
-  C: '#c0c6d6',
-  R: '#2dd4bf', // 段階の青（静か）と紛れないよう、青緑にする
-  SR: '#f5c542',
-  UR: '#ff5ad2', // UR は虹で描く。単色が要るときの代表色
-}
-
-export const RARITY_NAME: Readonly<Record<Rarity, string>> = {
-  C: 'コモン',
-  R: 'レア',
-  SR: 'スーパーレア',
-  UR: 'ウルトラレア',
-}
 
 // 固定サイズで組んで、画面側で縮小表示する
 export const STAGE_W = 1920

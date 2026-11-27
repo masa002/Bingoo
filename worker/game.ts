@@ -93,6 +93,11 @@ const BACKUP_MS = 5000
 // Room への配信が、これより多くたまったら捨てる（Room は番号の飛びに気づいて、端末に「いまの状態」を配り直す）
 const QUEUE_MAX = 50
 const LOGIN = { tries: 5, lockMs: 60000 }
+// 前の版（2026-11-27 に単純なビンゴにする前）で作ったゲームへの返事。保存した状態を、いまの Engine では戻せないので、続けられない。
+// HTTP の入口（state・join・host/login・results）はこれで断る。受け口（Room）が「いまの状態」を頼んできたら（hello）、
+// 「ゲームはない」と答えるので、ws・sse・poll でつないでくる端末には、片付けたゲームと同じ bye（closed）が届く。
+// cmd は受け口が受けて、ここで捨てる（つながらない端末からは、送ってこない）
+const OLD: Fail = { error: 'このゲームは前の版で作ったため、続けられません。作り直してください', status: 410 }
 
 // Room への配信が一時的に失敗したら、少し待って同じ prev のまま送り直す（この間隔で、この回数まで）
 const RESEND_MS = [150, 500]
@@ -113,6 +118,8 @@ export class GameDO extends DurableObject<AppEnv> {
   // undefined: まだ読んでいない。null: このコードのゲームはない
   private meta: Meta | null | undefined
   private engine: Engine | null = null
+  // 前の版で作ったゲームだった（Engine を戻せなかった）。保存領域は、作ってから LIFETIME_MS たったときに、ふだんどおり片付ける
+  private old = false
   private hkey: CryptoKey | null = null
   // 入口を 1 つずつ通すための列。Engine の一部は await をはさむ（ハッシュの計算）ので、その間に別の入口が割り込まないようにする
   private tail: Promise<unknown> = Promise.resolve()
@@ -182,13 +189,13 @@ export class GameDO extends DurableObject<AppEnv> {
   }
 
   // だれでも見られる今の状態。ゲームがなければ null
-  publicState(): Promise<PublicState | null> {
-    return this.run((e, meta) => [{ ...e.publicState(meta.code), totp: meta.totp !== null }, false])
+  publicState(): Promise<PublicState | Fail | null> {
+    return this.http((e, meta) => [{ ...e.publicState(meta.code), totp: meta.totp !== null }, false])
   }
 
   // 参加する。idx と token が付いていて正しければ、同じ人として返す（ページを開き直した人を、もう 1 人に数えない）
   join(req: JoinReq): Promise<JoinRes | Fail | null> {
-    return this.run<JoinRes | Fail>(async (e, meta) => {
+    return this.http<JoinRes | Fail>(async (e, meta) => {
       const key = await this.tokens(meta)
       const again = req?.idx
       if (typeof again === 'number' && Number.isInteger(again) && again >= 0 && again < e.game.size && !e.isBot(again) && (await checkPlayerToken(key, again, req.token))) {
@@ -210,6 +217,7 @@ export class GameDO extends DurableObject<AppEnv> {
     return this.serial(async () => {
       const meta = this.load()
       if (!meta) return null
+      if (!this.wake()) return OLD
       const now = Date.now()
       const keyOk = typeof req?.hostKey === 'string' && (await safeEqual(await hostKeyHash(meta.key, req.hostKey), meta.hostHash))
       if (!keyOk) return { error: '主催キーが違います', status: 401 }
@@ -281,14 +289,6 @@ export class GameDO extends DurableObject<AppEnv> {
     })
   }
 
-  // モグラ撃退の、叩いている途中の数の合計（Room ごと）。大画面に出すだけなので保存しない
-  async progress(shard: string, total: number): Promise<void> {
-    await this.run((e) => {
-      e.progress(shard, total)
-      return [undefined, false]
-    })
-  }
-
   // Room につながっている端末の数。全部の Room の分を足して、主催の画面に出す。保存しない
   async presence(shard: string, connected: number): Promise<void> {
     await this.run((e) => {
@@ -300,9 +300,9 @@ export class GameDO extends DurableObject<AppEnv> {
     })
   }
 
-  // 当選者の一覧（主催だけ）
+  // ビンゴした人の一覧（主催だけ）
   results(token: string): Promise<ResultRow[] | Fail | null> {
-    return this.run<ResultRow[] | Fail>(async (e, meta) => {
+    return this.http<ResultRow[] | Fail>(async (e, meta) => {
       if (!(await checkHostToken(await this.tokens(meta), token, Date.now()))) return [{ error: 'もう一度ログインしてください', status: 401 }, false]
       return [e.results(), false]
     })
@@ -330,9 +330,14 @@ export class GameDO extends DurableObject<AppEnv> {
     return run
   }
 
-  // fn は [返す値, 保存するか] を返す（'seats' は、参加者の表だけ）。ゲームがなければ、fn を呼ばずに null
+  // fn は [返す値, 保存するか] を返す（'seats' は、参加者の表だけ）。ゲームがない（前の版のゲームも）なら、fn を呼ばずに null
   private run<T>(fn: (e: Engine, meta: Meta) => [T, Save] | Promise<[T, Save]>): Promise<T | null> {
     return this.serial(() => this.step(fn))
+  }
+
+  // HTTP の入口用の run。前の版で作ったゲームなら、null ではなく OLD で断る（人に見せる理由を返す）
+  private async http<T>(fn: (e: Engine, meta: Meta) => [T, Save] | Promise<[T, Save]>): Promise<T | Fail | null> {
+    return (await this.run(fn)) ?? (this.old ? OLD : null)
   }
 
   private async step<T>(fn: (e: Engine, meta: Meta) => [T, Save] | Promise<[T, Save]>): Promise<T | null> {
@@ -340,6 +345,11 @@ export class GameDO extends DurableObject<AppEnv> {
     if (!meta) return null
     try {
       const e = this.wake()
+      if (!e) {
+        // 前の版のゲーム。片付けの時刻だけ、アラームを掛けておく
+        await this.arm(meta)
+        return null
+      }
       const [result, save] = await fn(e, meta)
       this.commit(e, meta, save)
       await this.arm(meta)
@@ -380,9 +390,9 @@ export class GameDO extends DurableObject<AppEnv> {
     return this.meta
   }
 
-  // Engine を用意する（メモリになければ、保存した状態から戻す）
-  private wake(): Engine {
-    if (this.engine) return this.engine
+  // Engine を用意する（メモリになければ、保存した状態から戻す）。前の版で作ったゲームなら null
+  private wake(): Engine | null {
+    if (this.engine || this.old) return this.engine
     const sql = this.ctx.storage.sql
     const parts = sql
       .exec('SELECT body FROM state ORDER BY part')
@@ -400,10 +410,16 @@ export class GameDO extends DurableObject<AppEnv> {
       .exec('SELECT name, card, bot FROM seats ORDER BY idx')
       .toArray()
       .map((r) => ({ name: r.name as string, cardNo: r.card as number, bot: r.bot === 1 }))
-    this.engine = Engine.restore(this.host, LEAD_MS, dump, seats)
+    const engine = Engine.restore(this.host, LEAD_MS, dump, seats)
+    if (!engine) {
+      this.old = true
+      this.stateText = ''
+      return null
+    }
+    this.engine = engine
     this.savedSeats = seats.length
     this.savedRoster = dump.roster
-    return this.engine
+    return engine
   }
 
   private async tokens(meta: Meta): Promise<CryptoKey> {
@@ -591,6 +607,7 @@ export class GameDO extends DurableObject<AppEnv> {
     await this.ctx.storage.deleteAll()
     this.meta = undefined
     this.engine = null
+    this.old = false
     this.hkey = null
     this.out = []
     this.wantAlarm = null
@@ -612,8 +629,6 @@ function cleanHostCommand(c: unknown): HostCommand | null {
       return typeof x.from === 'string' && x.from.length <= 64 ? { type: 'next', from: x.from } : null
     case 'auto':
       return typeof x.on === 'boolean' ? { type: 'auto', on: x.on } : null
-    case 'trigger':
-      return x.kind === 'wild' || x.kind === 'mole' || x.kind === null ? { type: 'trigger', kind: x.kind } : null
     case 'bots':
       return typeof x.count === 'number' && Number.isFinite(x.count) ? { type: 'bots', count: Math.max(0, Math.min(MAX_PLAYERS, Math.round(x.count))) } : null
     case 'reset':
@@ -624,19 +639,7 @@ function cleanHostCommand(c: unknown): HostCommand | null {
   }
 }
 
+// 参加者の操作は join だけ（ほかは捨てる）
 function cleanPhoneCommand(c: unknown): PhoneCommand | null {
-  if (!c || typeof c !== 'object') return null
-  const x = c as Record<string, unknown>
-  switch (x.type) {
-    case 'questScore':
-      return { type: 'questScore', score: typeof x.score === 'number' ? x.score : Number.NaN }
-    case 'choice':
-      return x.kind === 'receive' || x.kind === 'challenge' ? { type: 'choice', kind: x.kind } : null
-    case 'prizeSeen':
-      return { type: 'prizeSeen' }
-    case 'entry':
-      return { type: 'entry' }
-    default:
-      return null
-  }
+  return c && typeof c === 'object' && (c as Record<string, unknown>).type === 'join' ? { type: 'join' } : null
 }

@@ -130,7 +130,7 @@ export function mountPlayer(app: HTMLElement, params: URLSearchParams): void {
     let stopped = false
     link.onState((s) => {
       if (stopped) return
-      // ゲームが片付けられたあとも、受け取った景品は見えるままにする（帯で知らせるだけ）
+      // ゲームが片付けられたあとも、ビンゴの結果（順番とカードの No.）は見えるままにする（帯で知らせるだけ）
       const ended = s.status === 'closed' && s.reason === 'closed'
       const text = s.status === 'retrying' ? 'つなぎ直しています…' : ended && shown ? 'ゲームは終わりました' : ''
       bar.textContent = text

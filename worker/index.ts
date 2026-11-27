@@ -11,10 +11,10 @@ export { RoomDO } from './room'
 // GitHub Pages に置いた画面からも使えるように、/api はどこからでも呼べるようにする（認証はトークンで、Cookie は使わない）
 const CORS = { 'access-control-allow-origin': '*' }
 const PREFLIGHT = { ...CORS, 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'content-type', 'access-control-max-age': '86400' }
-// 本文の長さの上限。文字数で 512K まで（景品の名前を上限いっぱいに入れた設定でも、20 万文字ほど）。
+// 本文の長さの上限（文字数）。届く本文は、どれも名前やキーくらいの短いもの。
 // 読む前に断るための上限はバイト数で、日本語は 1 文字 3 バイトなので、その分ゆとりを持たせる
-const BODY_MAX = 512 * 1024
-const BODY_MAX_BYTES = 2 * 1024 * 1024
+const BODY_MAX = 16 * 1024
+const BODY_MAX_BYTES = 4 * BODY_MAX
 
 function json(body: unknown, status = 200, cache = 'no-store'): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': cache } })
@@ -79,6 +79,7 @@ async function publicState(request: Request, env: AppEnv, ctx: ExecutionContext,
   } catch {}
   const state = await gameOf(env, code).publicState()
   if (!state) return fail(404, NOT_FOUND)
+  if (isFail(state)) return fail(state.status, state.error)
   const res = json(state, 200, 'public, max-age=1')
   try {
     ctx.waitUntil(caches.default.put(key, res.clone()).catch(() => {}))

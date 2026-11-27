@@ -3,23 +3,21 @@ import { Particles } from '../particles'
 import { GOLD, RAINBOW } from '../theme'
 import { Timeline, el, prefersReducedMotion } from '../runtime'
 import { numHtml } from './ball'
-import { boxIn, play, ring, shake, sparkBurst } from './card'
+import { boxIn, play, shake, sparkBurst } from './card'
 import './aori.css'
 
 // スマホの単発の演出（390×844 のスマホ画面に重ねる層。host 全体、z-index 22）。どれも終わったら自分で消えてから解決する。
 //   playReach       「リーチ！」（2 本なら「ダブルリーチ！」、3 本以上なら「トリプルリーチ！」）
 //   playBingo       B・I・N・G・O の玉がそろって「第○位」
-//   playWildResult  全員確定（虹玉）で自分のマスが開いた
-// 見出しは共通の型（金の塗り、濃い茶の縁）。虹で塗るのは「全員確定！」の文字だけで、全面の虹は使わない
-// （スマホの全面の虹は「あなたのビンゴ確定」だけの合図）。
-// 縁取り文字の txt と、番号が出たときの結果の AoriOutcome は、手元のスロット（spin.ts）と緊急クエスト（quest.ts）でも使う。
+// 見出しは共通の型（金の塗り、濃い茶の縁）。
+// 縁取り文字の txt と、番号が出たときの結果の AoriOutcome は、手元のスロット（spin.ts）でも使う。
 
 // 出た番号が自分のカードにとって何だったか
 export type AoriOutcome = 'none' | 'hit' | 'reach' | 'double' | 'bingo'
 
 // 縁取りした大きな文字
-export function txt(text: string, cls = ''): string {
-  return `<span class="fxa-txt ${cls}"><i>${text}</i><b>${text}</b></span>`
+export function txt(text: string): string {
+  return `<span class="fxa-txt"><i>${text}</i><b>${text}</b></span>`
 }
 
 // ---- 単発の演出（スマホ画面に重ねて、終わったら消える。z-index 22） ----------------
@@ -220,74 +218,4 @@ export async function playBingo(host: HTMLElement, o: { rank: number; speed?: nu
   }
   await tl.wait(2500)
   return finish(s, 420)
-}
-
-// 全員確定（虹玉）で自分のマスが開いた。label は開いた番号、newReach はそれでリーチになったか。
-// 見出しは大画面と同じ「全員確定！」。虹は、見出しの文字と、白い玉・番号の札の縁だけにとどめる
-// （全面の虹は「あなたのビンゴ確定」の合図なので、1 マス開くだけのここでは使わない）
-export async function playWildResult(host: HTMLElement, o: { label: string; newReach: boolean; speed?: number }): Promise<void> {
-  const s = shot(
-    host,
-    'fxo-wild',
-    o.speed,
-    `<i class="fxo-dim"></i>
-    <div class="fxo-wild-orb"><i><b>✦</b></i></div>
-    <div class="fxo-wild-text">
-      ${txt('全員確定！', 'is-rainbow')}
-      <p>あなたのカードも <b>1 マス</b>あいた！</p>
-      <span class="fxo-wild-cell"><b>${numHtml(o.label)}</b></span>
-    </div>
-    ${o.newReach ? `<div class="fxo-wild-reach">${txt('リーチ！')}</div>` : ''}`,
-  )
-  const { tl, layer } = s
-  if (s.still) {
-    if (o.newReach) sfx.reach(1)
-    return stillShow(s, o.newReach ? 2200 : 1700)
-  }
-  const px = particlesIn(layer, tl.speed)
-  const orb = layer.querySelector<HTMLElement>('.fxo-wild-orb')!
-  void play(layer.querySelector('.fxo-dim')!, [{ opacity: 0 }, { opacity: 1 }], 300, tl)
-  // 虹の縁の白い玉が上から降りてきて、着地で白い輪と火花（火花は白と金。虹は散らさない）
-  void play(
-    orb,
-    [
-      { transform: 'translateY(-420px) scale(0.6)', opacity: 0, easing: 'cubic-bezier(.5,0,.9,.6)' },
-      { transform: 'translateY(0px) scale(1.12, 0.9)', opacity: 1, offset: 0.75, easing: 'ease-out' },
-      { transform: 'translateY(0px) scale(1)', opacity: 1 },
-    ],
-    560,
-    tl,
-    { fill: 'backwards' },
-  )
-  await tl.wait(420)
-  const ob = boxIn(orb, layer)
-  const cx = ob.x + ob.w / 2
-  const cy = ob.y + ob.h / 2
-  ring(layer, cx, cy, 200, '#ffffff', tl, 700)
-  px.burst(cx, cy, { count: 90, colors: ['#ffffff', '#fff4cc', '#ffe08a'], speed: 9, shape: 'spark', life: 50 })
-  shake(host, tl, 4, 220)
-  void play(layer.querySelector('.fxo-wild-text .fxa-txt')!, SLAM, 360, tl, { delay: 120, fill: 'backwards', easing: 'cubic-bezier(.2,.8,.3,1)' })
-  void play(layer.querySelector('.fxo-wild-text p')!, POP, 320, tl, { delay: 380, fill: 'backwards' })
-  void play(layer.querySelector('.fxo-wild-cell')!, POP, 320, tl, { delay: 520, fill: 'backwards' })
-  if (o.newReach) {
-    const reach = layer.querySelector<HTMLElement>('.fxo-wild-reach')!
-    void play(
-      reach,
-      [
-        { transform: 'translate(-50%, -50%) rotate(-8deg) scale(2.4)', opacity: 0 },
-        { transform: 'translate(-50%, -50%) rotate(-8deg) scale(0.92)', opacity: 1, offset: 0.6 },
-        { transform: 'translate(-50%, -50%) rotate(-8deg) scale(1)', opacity: 1 },
-      ],
-      320,
-      tl,
-      { delay: 900, fill: 'backwards', easing: 'cubic-bezier(.2,.8,.3,1)' },
-    )
-    tl.at(1000, () => {
-      sfx.reach(1)
-      const b = boxIn(reach, layer)
-      sparkBurst(layer, b.x + b.w / 2, b.y + b.h / 2, tl, { count: 12, colors: ['#ffffff', '#ffe08a', '#ff7a3d'], dist: 130, size: 10, ms: 700, shape: 'star' })
-    })
-  }
-  await tl.wait(o.newReach ? 2300 : 1800)
-  return finish(s, 320)
 }

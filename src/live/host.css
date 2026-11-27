@@ -101,7 +101,6 @@
   background: #1a2452;
 }
 
-.lh-btn.on,
 .lh-btn.done {
   border-color: var(--gold);
   background: var(--gold);
@@ -188,15 +187,7 @@
   font-weight: 700;
 }
 
-.lh-field > span i {
-  margin-left: 4px;
-  color: var(--muted);
-  font-style: normal;
-  font-weight: 400;
-}
-
-.lh-field input,
-.lh-field textarea {
+.lh-field input {
   width: 100%;
   min-height: 48px;
   padding: 10px 12px;
@@ -204,11 +195,6 @@
   border-radius: 10px;
   background: #080c1c;
   font-size: 17px;
-}
-
-.lh-field textarea {
-  resize: vertical;
-  line-height: 1.5;
 }
 
 .lh-field input[name='totp'] {
@@ -264,18 +250,16 @@
 }
 
 /* 景品の数: 数字の欄と、よく使う数のボタン */
+.lh-form .lh-counts {
+  margin-top: 16px;
+}
+
 .lh-count {
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 4px 12px;
   align-items: center;
-  padding: 12px 0;
-  border-top: 1px solid var(--line);
-}
-
-.lh-count:first-child {
-  border-top: 0;
-  padding-top: 4px;
+  padding: 4px 0 12px;
 }
 
 .lh-count label {
@@ -332,19 +316,6 @@
   font-size: 14px;
 }
 
-.lh-names {
-  margin-top: 8px;
-  padding: 0 14px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: #0d1330;
-}
-
-.lh-names[open] {
-  padding-bottom: 16px;
-}
-
-.lh-names summary,
 .lh-rehearsal summary {
   display: flex;
   flex-wrap: wrap;
@@ -356,26 +327,17 @@
   cursor: pointer;
 }
 
-.lh-names summary::before,
 .lh-rehearsal summary::before {
   content: '▸';
   color: var(--gold);
 }
 
-.lh-names[open] summary::before,
 .lh-rehearsal[open] summary::before {
   content: '▾';
 }
 
-.lh-names summary::-webkit-details-marker,
 .lh-rehearsal summary::-webkit-details-marker {
   display: none;
-}
-
-.lh-names summary small {
-  color: var(--muted);
-  font-size: 14px;
-  font-weight: 400;
 }
 
 /* 主催キー・認証アプリの箱。この画面でしか見られないものなので、ほかより目立たせる */
@@ -734,7 +696,7 @@
   }
 }
 
-/* 当選者の一覧 */
+/* ビンゴした人の一覧 */
 .lh-table {
   max-height: 420px;
   margin-top: 10px;
@@ -770,18 +732,17 @@
   border-bottom: 0;
 }
 
-.lh-table td:first-child {
+/* 名前は太く、長ければ折り返す。順番・カードの No.・そろった番号は折り返さない */
+.lh-table td:nth-child(2) {
   font-weight: 700;
 }
 
-/* No.・ランク・もらい方は折り返さない（名前と景品の名前は、長ければ折り返す） */
-.lh-table td:nth-child(2),
-.lh-table td:nth-child(n + 4) {
+.lh-table td:not(:nth-child(2)) {
   white-space: nowrap;
 }
 
 /* カードの No.（スマホに出ている形のまま。桁をそろえて、見比べやすくする） */
-.lh-table td:nth-child(2) {
+.lh-table td:nth-child(3) {
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
   font-variant-numeric: tabular-nums;
 }
@@ -812,26 +773,6 @@
   font-size: 12px;
   font-style: normal;
   white-space: nowrap;
-}
-
-/* ランクの色は、ほかの画面と同じ（C 銀、R 青緑、SR 金、UR 虹） */
-.lh-table b[data-r='C'] {
-  color: #c0c6d6;
-}
-
-.lh-table b[data-r='R'] {
-  color: #2dd4bf;
-}
-
-.lh-table b[data-r='SR'] {
-  color: #f5c542;
-}
-
-.lh-table b[data-r='UR'] {
-  background: var(--rainbow-face);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
 }
 
 /* リハーサルとやり直しは、本番中にまちがって押さないよう、たたんでおく */
@@ -906,7 +847,7 @@
   white-space: normal;
 }
 
-/* PC では 2 列。左に進行（状況・主ボタン・数字・イベント）、右に URL・当選者・リハーサル */
+/* PC では 2 列。左に進行（状況・主ボタン・数字）、右に URL・ビンゴした人・リハーサル */
 @media (min-width: 900px) {
   .lh-console {
     padding: 0 20px 48px;

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type LinkState } from './link'
-import type { Msg } from './protocol'
+import type { Msg, MsgOf } from './protocol'
 import { apiBase, connect, createApi } from './remote'
 import type { Frame } from './wire'
 
@@ -179,9 +179,9 @@ describe('時刻をそろえて渡す', () => {
       { name: 'い', isMe: false, idx: 3 },
     ]
     ws.push({ s: 1, at: serverNow(), b: { type: 'joined', count: 9, meJoined: false }, p: { meJoined: true } })
-    ws.push({ s: 2, at: serverNow(), b: { type: 'choices', challengers: who, totals: {} } })
+    ws.push({ s: 2, at: serverNow(), b: { type: 'numberRevealed', names: who, totals: {} } })
     expect(got[0]).toEqual({ type: 'joined', count: 9, meJoined: true })
-    expect((got[1] as Extract<Msg, { type: 'choices' }>).challengers.map((w) => w.isMe)).toEqual([false, true])
+    expect((got[1] as MsgOf<'numberRevealed'>).names.map((w) => w.isMe)).toEqual([false, true])
   })
 
   it('渡すのが 3 秒より遅れた分は流さず、after なしでつなぎ直す（snapshot をもらう）', () => {
@@ -300,28 +300,27 @@ describe('つなぎ直し', () => {
 
 describe('操作を送る', () => {
   it('つながっていない間の操作は 10 通まで取っておき、つながったら送る', () => {
-    const { link, ws } = live({ role: 'player', idx: 1 })
-    link.send({ type: 'entry' })
-    expect(ws.cmds()).toEqual([{ type: 'entry' }])
+    const { link, ws } = live({ role: 'host' })
+    link.send({ type: 'next', from: 'a' })
+    expect(ws.cmds()).toEqual([{ type: 'next', from: 'a' }])
     ws.fail()
-    link.send({ type: 'questProgress', score: 5 }) // 途中経過は取っておかない
-    link.send({ type: 'questScore', score: 12 })
-    link.send({ type: 'questScore', score: 12 }) // 同じ操作は 1 回分
-    link.send({ type: 'choice', kind: 'receive' })
+    link.send({ type: 'auto', on: true })
+    link.send({ type: 'auto', on: true }) // 同じ操作は 1 回分
+    link.send({ type: 'next', from: 'b' })
     vi.advanceTimersByTime(500)
     const next = last(FakeWS.all).serve()
     vi.advanceTimersByTime(100)
     expect(next.cmds()).toEqual([
-      { type: 'questScore', score: 12 },
-      { type: 'choice', kind: 'receive' },
+      { type: 'auto', on: true },
+      { type: 'next', from: 'b' },
     ])
     next.fail()
-    for (let i = 0; i < 15; i++) link.send({ type: 'questScore', score: i })
+    for (let i = 0; i < 15; i++) link.send({ type: 'bots', count: i })
     vi.advanceTimersByTime(1000) // すぐ切れたあとなので、待ち時間は倍
     const third = last(FakeWS.all).serve()
     vi.advanceTimersByTime(100)
     expect(third.cmds()).toHaveLength(10)
-    expect(last(third.cmds())).toEqual({ type: 'questScore', score: 14 })
+    expect(last(third.cmds())).toEqual({ type: 'bots', count: 14 })
   })
 
   it('主催の操作は、切れて 5 秒より後には送らない', () => {
@@ -366,7 +365,7 @@ describe('ws が通らないとき', () => {
     expect(kinds).toEqual(['connecting:ws', 'connecting:sse', 'connecting:poll', 'live:poll'])
   })
 
-  it('sse: 流れてきた分を時刻どおりに渡し、操作は POST でまとめて送る', async () => {
+  it('sse: 流れてきた分を時刻どおりに渡し、操作は POST で送る', async () => {
     const posts: { url: string; body: unknown }[] = []
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       if (init?.method === 'POST') posts.push({ url, body: JSON.parse(String(init.body)) })
@@ -384,10 +383,9 @@ describe('ws が通らないとき', () => {
     expect(got).toHaveLength(0)
     await vi.advanceTimersByTimeAsync(1)
     expect(got).toHaveLength(1)
-    link.send({ type: 'questScore', score: 3 })
-    link.send({ type: 'entry' })
+    link.send({ type: 'join' })
     await vi.advanceTimersByTimeAsync(100)
-    expect(posts).toEqual([{ url: `${API}/g/ABC234/cmd?role=player&idx=4&token=tok`, body: { cmds: [{ type: 'questScore', score: 3 }, { type: 'entry' }] } }])
+    expect(posts).toEqual([{ url: `${API}/g/ABC234/cmd?role=player&idx=4&token=tok`, body: { cmds: [{ type: 'join' }] } }])
     es.onerror?.() // 切れたら、自分で after を付けてつなぎ直す
     await vi.advanceTimersByTimeAsync(500)
     expect(FakeES.all[1].url).toContain('after=1')

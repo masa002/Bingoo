@@ -1,24 +1,25 @@
-import type { BallColor, Glow, Rarity } from '../core/prizes'
 import type { Beat, MachineStyle, Tier } from '../core/show'
 import type { LiveSettings } from './wire'
 
 // 権威（本番はサーバー、デモはブラウザ内）から画面へ流れるメッセージ。
 // 全員宛てに配るのは共通の事実だけで、個人のカードの状態は各端末が手元で計算する。
 // 「本人宛て」と書いた項目は、本番では全員宛てとは別に、その人にだけ送る
+//
+// 2026-11-27 から、単純なビンゴにした。番号を引いて、ビンゴした人を順番に記録するだけ。
+// 景品はアプリでは決めない（会場で渡す）。モグラ撃退・景品パック・上位チャレンジ・ラストワン争奪・ダブルチャンス・虹玉はやめた
+// （前の版は git のタグ full-features にある）
 
-export type Phase = 'reception' | 'playing' | 'over' | 'dc-entry' | 'dc-spin' | 'done'
+// reception: 受付中。playing: ゲーム中。done: 終わった（ビンゴした人が景品の数に届いた、または番号が尽きた）
+export type Phase = 'reception' | 'playing' | 'done'
 
 export interface Totals {
   size: number
   reachHolders: number
-  winners: number
-  lowerTotal: number
-  lowerLeft: number
-  upperTotal: number
-  upperLeft: number
-  challengers: number
+  winners: number // ビンゴした人数
+  prizes: number // 景品の数。ビンゴした人がこの数に届いたら、ゲームは終わり
+  prizesLeft: number // 景品の残り（prizes − winners。0 より小さくはしない）
   remaining: number // 残りの番号の数
-  hitsLeft: number // 残りの番号のうち、出せば誰かがビンゴになる番号の数（オリパの「当たり残数」）
+  hitsLeft: number // 残りの番号のうち、出せば誰かがビンゴになる番号の数
   drawCount: number
   tampered: boolean // デモの操作で抽選順を変えた
   phase: Phase
@@ -35,41 +36,9 @@ export interface Who {
 export interface LiveState {
   count: number // 参加人数
   mask: number // 自分のカードの開いたマス
-  filled: number // モグラに埋められたマス
-  wild: number // 虹玉で開いたマス
-  rank: number // ビンゴした順位（まだなら 0）
-  prize: { name: string; rarity: Rarity | null } | null // 受け取った（または選んでいる途中の）景品
-  challenge: { cells: number[]; mask: number; target: Rarity } | null
-  dcEntered: boolean // ダブルチャンスにエントリー済み
-  dcLeftMs: number // ダブルチャンスの受付の残り時間（受付中でなければ 0）
+  rank: number // ビンゴした順番（まだなら 0）。同じ番号でそろった人は同じ順番
+  ties: number // 自分と同じ番号でそろった人数（自分を含む。まだなら 0）
   phase: Phase
-}
-
-export interface ChoiceOffer {
-  allowed: boolean
-  target: Rarity
-  chance?: number
-  reason?: string
-}
-
-export interface PrizeEntry {
-  idx: number
-  name: string
-  isMe: boolean
-  kind: 'normal' | 'challenge' // 通常のビンゴか、上位チャレンジの成功か
-  rarity: Rarity | null // null は景品なし（ラストワン争奪で外れ）
-  prize: string | null
-  glow: Glow
-  upgrade: boolean
-  rankUp?: { from: Rarity; to: Rarity }
-  choice?: ChoiceOffer // 受け取るか上位チャレンジかを選べるとき
-}
-
-export interface MyCellChange {
-  cell: number | null // 自分のカードで変わったマス（対象外なら null）
-  label: string
-  reachBefore: number
-  reachAfter: number
 }
 
 export type Msg =
@@ -87,8 +56,7 @@ export type Msg =
   | {
       type: 'host'
       phase: Phase
-      busy: boolean // 抽選やイベントの最中（「次へ」は効かない）
-      hold: string | null // 説明の画面などで主催の合図を待っているときの、ボタンの名前
+      busy: boolean // 抽選の最中（「次へ」は効かない）
       step: string // 進行の位置（phase と段階を合わせた文字列）。「次へ」に from として付けて送り返す
       auto: boolean
       players: number // 参加した人数（仮想の参加者を含む）
@@ -96,21 +64,10 @@ export type Msg =
       connected: number // いまつながっている端末の数
       drawCount: number
       deckHash: string
-      event: 'wild' | 'mole' | null // 次の「次へ」で起きる、手で指定したイベント
-      settings: LiveSettings // いまの景品の数と名前（やり直しの窓に出す）
+      settings: LiveSettings // いまの景品の数（やり直しの窓に出す）
     }
   | { type: 'joined'; count: number; meJoined: boolean } // meJoined は本人宛て
-  // 全員確定（虹玉）。durationMs が大画面の演出の長さ、resultAt に各自の結果を見せる
-  | {
-      type: 'eventPlay'
-      durationMs: number
-      resultAt: number
-      total: number
-      newReach: number
-      newDouble: number
-      me: MyCellChange // 本人宛て
-      totals: Totals
-    }
+  // この 1 球で、ビンゴした人が景品の数に届く（ゲームが終わる）ことの知らせ。期待度の予告ではなく、事実の知らせ
   | { type: 'finalBall'; prizesLeft: number; durationMs: number }
   | {
       type: 'drawScheduled'
@@ -130,79 +87,17 @@ export type Msg =
       newReach: number
       moreReach: number
       newBingo: number
-      names: Who[] // 大画面に出すのは 12 人まで
-      challengeWins: Who[]
-      totals: Totals
-      resultMs: number
-    }
-  // lastOne は、上のランクまで景品が尽きて同じ回に上がった人で争うとき。争う人がそれぞれスマホでガラポンを回し、
-  // dropAt で全員の玉が出るのと同時に大画面が当たりを発表する
-  | { type: 'prizeTime'; entries: PrizeEntry[]; lastOne: { dropAt: number; durationMs: number } | null; final: boolean }
-  | { type: 'choices'; challengers: Who[]; totals: Totals }
-  | { type: 'challengeDeal'; idx: number; cells: number[]; target: Rarity } // 本人宛て
-  | { type: 'challengeEnd'; idx: number } // 決着しないままゲームが終わった（本人宛て）
-  // 参加者の操作が要るイベントは、いきなり始めない。先に説明の画面（何が起きるか・何をすればいいか）を出して、
-  // 司会の「スタート」を待つ。autoMs は、自動進行のときに説明を出しておく時間（手動のときは null）
-  | {
-      type: 'questBrief'
-      kind: 'mole'
-      playMs: number
-      targets: number
-      players: number
-      autoMs: number | null
-      me: { target: boolean; cell: number | null; label: string } // 本人宛て
-    }
-  | { type: 'lastOneBrief'; prizes: number; entrants: Who[]; meIn: boolean; autoMs: number | null }
-  // 緊急クエスト「モグラ撃退」。狙われるのはリーチの人。やられる割合は先に決まっていて、
-  // 叩いた数が会場全体の下位（その割合）に入った人がやられる（持っているものを失うのは、自分が挑んだ結果としてだけにする）
-  | {
-      type: 'questStart'
-      kind: 'mole'
-      introMs: number // 「3・2・1」のカウントダウン（大画面とスマホで同時。説明は questBrief で済んでいる）
-      playMs: number // 叩く時間
-      targets: number // 狙われたリーチの人数
-      players: number
-      me: { target: boolean; cell: number | null; label: string } // 本人宛て（ボスモグラが狙う自分のマス）
-    }
-  | { type: 'questProgress'; total: number } // 会場で叩いた数の合計（叩く時間の間、0.5 秒ごと。大画面とスマホの両方）
-  | {
-      type: 'questResult'
-      kind: 'mole'
-      total: number
-      targets: number
-      defended: number
-      lost: number
-      lostReach: number
-      top: (Who & { score: number })[] // 撃退王（上位 3 人）
-      // 本人宛て。need は、やられたときに、あと何匹叩けば守れたか（守れる数との差）
-      me: { score: number; target: boolean; lost: boolean; cell: number | null; need: number; rank: number; reachBefore: number; reachAfter: number }
+      rank: number // この番号でそろった人の順番（同じ番号の人は同じ順番。newBingo が 0 なら 0）
+      names: Who[] // この番号でそろった人。大画面に出すのは 12 人まで
       totals: Totals
       resultMs: number
     }
   | { type: 'bulkDrawn'; numbers: number[]; totals: Totals }
   | { type: 'idle'; totals: Totals }
-  | { type: 'gameOver'; totals: Totals; leftoverUpper: number }
-  | { type: 'dcEntry'; seconds: number; eligible: number; meEligible: boolean }
-  | { type: 'dcEntrants'; count: number }
-  | {
-      type: 'dcSpin'
-      balls: { color: BallColor; prize?: string }[] // 本人宛て（エントリーしていなければ空）
-      winners: (Who & { color: BallColor; prize: string })[]
-      entrants: number
-    }
-  | { type: 'dcEnd' }
+  | { type: 'gameOver'; totals: Totals }
   | { type: 'notice'; text: string }
 
 export type MsgOf<T extends Msg['type']> = Extract<Msg, { type: T }>
 
-// 端末（スマホ）から権威へのコマンド
-export type PhoneCommand =
-  | { type: 'join' }
-  | { type: 'questScore'; score: number } // 叩き終わったときに 1 回だけ送る
-  // 叩いている途中の数（本番だけ。2 秒おきくらい）。大画面の「会場で叩いた数」に足すだけで、結果には使わない
-  | { type: 'questProgress'; score: number }
-  | { type: 'choice'; kind: 'receive' | 'challenge' }
-  // 景品の発表（prizeTime）に自分が入っていたら、受け取ってすぐ 1 回送る（スマホが起きていることをサーバーに知らせる）。
-  // サーバーは、これを送ってこなかった人（眠っている・つながっていないスマホ）の選択は待たずに「受け取る」扱いにする
-  | { type: 'prizeSeen' }
-  | { type: 'entry' }
+// 端末（スマホ）から権威へのコマンド。単純なビンゴでは、参加者の操作はない（join は、受け口が数えるためだけのもの）
+export type PhoneCommand = { type: 'join' }

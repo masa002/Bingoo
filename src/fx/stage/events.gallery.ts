@@ -1,5 +1,5 @@
 import { registerGallery } from '../gallery'
-import { playAllKakutei, playFinalBall } from './events'
+import { playFinalBall } from './events'
 
 // 大画面の特別なイベントのギャラリー。後ろに大画面の配置（HUD・抽選機・結果・会場・番号の盤）を薄く描いて、
 // 重ねたときの見え方も確かめられるようにする
@@ -27,27 +27,6 @@ function backdrop(host: HTMLElement): HTMLElement {
 }
 
 registerGallery(
-  {
-    id: 'stage-event-kakutei',
-    group: G,
-    label: '全員確定（虹）1,000 人',
-    screen: 'stage',
-    play: (host, tl) => playAllKakutei(backdrop(host), { speed: tl.speed, total: 1000, newReach: 214, newDouble: 37 }),
-  },
-  {
-    id: 'stage-event-kakutei-small',
-    group: G,
-    label: '全員確定（虹）30 人',
-    screen: 'stage',
-    play: (host, tl) => playAllKakutei(backdrop(host), { speed: tl.speed, total: 30, newReach: 6, newDouble: 1 }),
-  },
-  {
-    id: 'stage-event-kakutei-max',
-    group: G,
-    label: '全員確定（虹）10,000 人（数字がいちばん長いとき）',
-    screen: 'stage',
-    play: (host, tl) => playAllKakutei(backdrop(host), { speed: tl.speed, total: 10000, newReach: 2140, newDouble: 372 }),
-  },
   {
     id: 'stage-event-final',
     group: G,

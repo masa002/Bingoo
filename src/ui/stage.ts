@@ -4,16 +4,13 @@ import { MY_TIER_WORD, TIER_QUIET } from '../core/show'
 import type { Player } from '../core/game'
 import type { Clock } from '../demo/clock'
 import { Particles, RAINBOW } from '../fx/particles'
-import { DoubleChanceStage } from '../fx/stage/doublechance'
 import { DrawMachine } from '../fx/stage/draw'
-import { playAllKakutei, playFinalBall } from '../fx/stage/events'
-import { openLastOneBrief, playLastOneGarapon } from '../fx/stage/lastone'
-import { MoleQuestStage } from '../fx/stage/quest'
+import { playFinalBall } from '../fx/stage/events'
 import type { LocalHub } from '../net/hub'
-import type { Msg, MsgOf, Phase, PrizeEntry, Totals } from '../net/protocol'
+import type { Msg, MsgOf, Phase, Totals, Who } from '../net/protocol'
 import { countUp, esc, fit, fmt, h, q, tierGuide } from './dom'
 
-// 会場の大画面（1920×1080 で組んで縮小表示する）。抽選機・イベント・ダブルチャンスの演出は fx/ の部品で、
+// 会場の大画面（1920×1080 で組んで縮小表示する）。抽選機と「この 1 球で」の予告の演出は fx/ の部品で、
 // この画面は HUD・結果・会場ビュー・番号の盤と、メッセージから部品への振り分けを受け持つ。音（PA）はこの画面だけが鳴らす
 
 export type VenueSource = () => readonly Player[]
@@ -32,9 +29,7 @@ const STAGE_HTML = `
   <div class="st-stat"><span>参加</span><b data-k="size">0</b><small>人</small></div>
   <div class="st-stat"><span>リーチ</span><b data-k="reach">0</b><small>人</small></div>
   <div class="st-stat"><span>ビンゴ</span><b data-k="bingo">0</b><small>人</small></div>
-  <div class="st-stat"><span>景品 残り</span><b data-k="lower">0</b><small>個</small></div>
-  <div class="st-stat st-upper"><span>上位景品 残り</span><b data-k="upper">0</b><small>個</small></div>
-  <div class="st-stat st-chal"><span>上位チャレンジ中</span><b data-k="chal">0</b><small>人</small></div>
+  <div class="st-stat"><span>景品 残り</span><b data-k="left">0</b><small data-k="of">個</small></div>
   <div class="st-odds">ビンゴになる番号 残り <b data-k="hits">0</b><small>個</small></div>
 </header>
 <section class="st-result">
@@ -49,7 +44,7 @@ const STAGE_HTML = `
 <section class="st-venue">
   <span class="st-venue-label">会場のようす</span>
   <canvas width="606" height="170"></canvas>
-  <span class="st-venue-legend"><i class="r"></i>リーチ<i class="g"></i>いま当たった人<i class="v"></i>チャレンジ中<i class="m"></i>あなた</span>
+  <span class="st-venue-legend"><i class="r"></i>リーチ<i class="g"></i>いま当たった人<i class="m"></i>あなた</span>
 </section>
 <div class="st-board"></div>
 <canvas class="st-fx" width="1920" height="1080"></canvas>
@@ -61,10 +56,6 @@ export class StageView {
   private readonly fx: Particles
   private readonly venue: Venue
   private readonly machine: DrawMachine
-  private dc: DoubleChanceStage | null = null
-  private quest: MoleQuestStage | null = null
-  private lastOne: AbortController | null = null
-  private lastOneBrief: { close(): void } | null = null
   private timers: number[] = []
   private drawn = new Set<number>()
   private last = 0
@@ -108,8 +99,6 @@ export class StageView {
         if (this.live) this.$('[data-k="size"]').textContent = fmt(m.count)
         return
       }
-      case 'eventPlay':
-        return this.onEvent(m)
       case 'finalBall':
         this.hideOverlay()
         this.setScene('final')
@@ -120,21 +109,6 @@ export class StageView {
         return this.onScheduled(m)
       case 'numberRevealed':
         return this.onRevealed(m)
-      case 'questBrief':
-        return this.onQuestBrief(m)
-      case 'questStart':
-        return this.onQuestStart(m)
-      case 'lastOneBrief':
-        this.eventOn()
-        this.lastOneBrief?.close()
-        this.lastOneBrief = openLastOneBrief(this.root, { speed: this.clock.speed, prizes: m.prizes, entrants: m.entrants, autoMs: m.autoMs })
-        return
-      case 'questProgress':
-        this.quest?.setTotal(m.total)
-        return
-      case 'questResult':
-        void this.onQuestResult(m)
-        return
       case 'bulkDrawn':
         m.numbers.forEach((n) => this.drawn.add(n))
         this.last = m.numbers[m.numbers.length - 1]
@@ -142,44 +116,11 @@ export class StageView {
         this.setTotals(m.totals)
         this.venue.refresh()
         return
-      case 'prizeTime':
-        return this.onPrizeTime(m)
-      case 'choices':
-        this.setTotals(m.totals)
-        // 同じ人を 2 行に出さない。景品の行を「上位チャレンジへ」に書き換える
-        for (const c of m.challengers) {
-          const li = [...this.root.querySelectorAll<HTMLElement>('.st-names li')].find((x) => x.dataset.name === this.nameKey(c))
-          if (li) {
-            li.classList.add('chal')
-            const small = li.querySelector('small') ?? li.appendChild(document.createElement('small'))
-            small.textContent = '上位チャレンジに挑戦！'
-          } else {
-            this.addNames([{ ...c, label: '上位チャレンジに挑戦！' }], 'chal')
-          }
-        }
-        return
       case 'idle':
         this.setTotals(m.totals)
         return
       case 'gameOver':
         return this.onGameOver(m)
-      case 'dcEntry':
-        return this.onDcEntry(m)
-      case 'dcEntrants':
-        this.dc?.setEntrants(m.count)
-        return
-      case 'dcSpin':
-        return this.onDcSpin(m)
-      case 'dcEnd':
-        // 本番で、ガラポンのあとにつないだ大画面は、締めくくりの言葉だけ出す
-        if (!this.dc && this.live) this.showClosing(true)
-        else void this.dc?.finish()
-        this.later(6000, () => bgm.stop(3000))
-        return
-      case 'challengeDeal':
-      case 'challengeEnd':
-      case 'notice':
-        return
     }
   }
 
@@ -189,15 +130,7 @@ export class StageView {
     this.cancelAll()
     this.resetSound()
     this.fx.clear()
-    this.dc?.destroy()
-    this.dc = null
     this.firstBingo = false
-    this.quest?.destroy()
-    this.quest = null
-    this.lastOne?.abort()
-    this.lastOne = null
-    this.lastOneBrief?.close()
-    this.lastOneBrief = null
     this.eventOff()
     this.machine.setSpeed(this.clock.speed)
     this.machine.reset()
@@ -239,31 +172,11 @@ export class StageView {
     this.clearResult()
     this.venue.reset(m.size)
     this.setTotals(m.totals) // ゲーム中なら、ここで BGM がいまの局面になる
-    if (phase === 'playing') return
-    if (phase === 'over') {
-      this.setScene('final')
-      this.showOverlay(finHtml(m.totals, m.totals.upperLeft))
-    } else if (phase === 'done') {
-      this.showClosing(false)
-    } else if (phase === 'dc-entry') {
-      // ダブルチャンスの受付中: 受付の画面を、残りの秒数で出し直す（スマホで「参加する」を押してもらう間に、案内が要る）。
-      // 参加の人数は、受付の間 1 秒ごとに届く知らせ（dcEntrants）で追いつく
+    if (phase === 'done') {
+      // 終わったあと: 終わりの画面を出す（ファンファーレは鳴らさない。BGM は締めの曲）
       this.setScene('cooldown')
-      this.eventOn()
-      this.dc = new DoubleChanceStage(this.root, { speed: this.clock.speed })
-      this.dc.entry(Math.max(0, m.live?.dcLeftMs ?? 0) / 1000)
-    } else {
-      this.setScene('cooldown') // ガラポンの途中。ガラポンの画面は、dcSpin が来たら出す
+      this.showOverlay(finHtml(m.totals))
     }
-  }
-
-  // 「おつかれさまでした」だけを出す（本番で、ガラポンの画面を持たないままゲームが終わったとき）
-  private showClosing(sound: boolean): void {
-    this.hideOverlay()
-    this.eventOn()
-    this.dc?.destroy()
-    this.dc = new DoubleChanceStage(this.root, { speed: this.clock.speed, sound })
-    void this.dc.finish()
   }
 
   private buildBoard(): void {
@@ -291,15 +204,12 @@ export class StageView {
     set('size', fmt(t.size))
     set('reach', fmt(t.reachHolders))
     set('bingo', fmt(t.winners))
-    set('lower', String(t.lowerLeft))
-    set('upper', String(t.upperLeft))
-    set('chal', fmt(t.challengers))
+    set('left', fmt(t.prizesLeft))
+    set('of', `/ ${fmt(t.prizes)} 個`)
     set('hits', String(t.hitsLeft))
-    // 誰も挑んでいない間は、用語だけが浮くので出さない
-    this.$('.st-chal').classList.toggle('off', t.challengers === 0)
     // BGM は会場の局面で切り替える（序盤 → リーチ期 → ビンゴ期 → オーラス）
     if (t.phase === 'playing') {
-      if (t.lowerLeft <= 3 && t.winners > 0) this.setScene('final')
+      if (t.prizesLeft <= 3 && t.winners > 0) this.setScene('final')
       else if (t.winners > 0) this.setScene('bingo')
       else if (t.reachHolders >= t.size * 0.05) this.setScene('reach')
       else this.setScene('early')
@@ -313,63 +223,17 @@ export class StageView {
     bgm.play(scene)
   }
 
-  // ---- イベント -------------------------------------------------------------
+  // ---- 予告 -----------------------------------------------------------------
 
-  // 全画面のイベントの間は、前の抽選のカード・結果・会場ビューを隠し、HUD と盤を暗くする
-  // （終わった抽選の色と言葉が、別のイベントの最中に見えると、意味がぶつかる）。ms を渡すと、その時間で戻す
-  private eventOn(ms?: number): void {
+  // 「この 1 球で」の予告の間は、前の抽選のカード・結果・会場ビューを隠し、HUD と盤を暗くする
+  // （終わった抽選の色と言葉が、予告の最中に見えると、意味がぶつかる）。ms の時間で戻す
+  private eventOn(ms: number): void {
     this.root.classList.add('is-event')
-    if (ms !== undefined) this.later(ms, () => this.eventOff())
+    this.later(ms, () => this.eventOff())
   }
 
   private eventOff(): void {
     this.root.classList.remove('is-event')
-  }
-
-  private onEvent(m: MsgOf<'eventPlay'>): void {
-    this.hideOverlay()
-    this.cancelAll()
-    this.clearResult()
-    this.eventOn(m.durationMs)
-    void playAllKakutei(this.root, { speed: this.clock.speed, total: m.total, newReach: m.newReach, newDouble: m.newDouble })
-    this.later(m.resultAt - 2500, () => this.venue.rainbow())
-    this.later(m.resultAt, () => {
-      this.setTotals(m.totals)
-      this.venue.refresh()
-    })
-  }
-
-  // 緊急クエスト「モグラ撃退」。まず説明の画面を出して、司会の「スタート」を待つ
-  private onQuestBrief(m: MsgOf<'questBrief'>): void {
-    this.hideOverlay()
-    this.cancelAll()
-    this.clearResult()
-    this.eventOn()
-    this.quest?.destroy()
-    this.quest = new MoleQuestStage(this.root, { speed: this.clock.speed })
-    this.quest.brief({ playMs: m.playMs, targets: m.targets, players: m.players, autoMs: m.autoMs })
-  }
-
-  // 「3・2・1」のあと、会場全員がスマホで叩いている様子と合計、結果を見せる
-  private onQuestStart(m: MsgOf<'questStart'>): void {
-    this.hideOverlay()
-    this.eventOn()
-    this.quest ??= new MoleQuestStage(this.root, { speed: this.clock.speed })
-    this.quest.setSpeed(this.clock.speed)
-    this.quest.start({ introMs: m.introMs, playMs: m.playMs, targets: m.targets, players: m.players })
-  }
-
-  private async onQuestResult(m: MsgOf<'questResult'>): Promise<void> {
-    const quest = this.quest
-    this.setTotals(m.totals)
-    this.venue.refresh()
-    if (!quest) return
-    quest.setSpeed(this.clock.speed) // 結果は、いまの速度で見せる（権威の待ち時間とそろえる）
-    await quest.result({ total: m.total, targets: m.targets, defended: m.defended, lost: m.lost, lostReach: m.lostReach, top: m.top })
-    if (this.quest !== quest) return
-    quest.destroy()
-    this.quest = null
-    this.eventOff()
   }
 
   // ---- 抽選 -----------------------------------------------------------------
@@ -397,7 +261,7 @@ export class StageView {
       window.clearTimeout(this.resultTimer)
       this.showResult(m)
     }
-    const power = m.newBingo + m.challengeWins.length > 0 ? 2 : m.newReach > 0 ? 1 : 0
+    const power = m.newBingo > 0 ? 2 : m.newReach > 0 ? 1 : 0
     void this.machine.reveal(m.n, { onLand: show, result: resultWord(m), power })
     this.resultTimer = window.setTimeout(show, this.clock.scale(1500)) // 着地の合図が来なかったときの保険
     this.timers.push(this.resultTimer)
@@ -421,11 +285,10 @@ export class StageView {
     })
     const list = this.$('.st-names')
     list.innerHTML = ''
-    this.addNames(m.challengeWins.map((x) => ({ ...x, label: '上位チャレンジ成功！' })), 'chal')
-    this.addNames(m.names, '')
+    this.addNames(m.names)
     if (m.newBingo > m.names.length) list.append(h('li', 'more', `ほか ${fmt(m.newBingo - m.names.length)} 人`))
     this.fitNames()
-    const wins = m.newBingo + m.challengeWins.length
+    const wins = m.newBingo
     if (wins > 0) {
       this.later(600, () => {
         sfx.fanfare(wins >= 10 ? 'big' : wins >= 3 ? 'medium' : 'small')
@@ -439,19 +302,13 @@ export class StageView {
     }
   }
 
-  private addNames(names: { name: string; isMe: boolean; idx?: number; label?: string }[], cls: string): void {
+  private addNames(names: Who[]): void {
     const list = this.$('.st-names')
     names.forEach((x, i) => {
-      const li = h('li', [cls, x.isMe ? 'me' : ''].join(' ').trim(), `<span>${x.isMe ? 'あなた' : esc(x.name)}</span>${x.label ? `<small>${x.label}</small>` : ''}`)
-      li.dataset.name = this.nameKey(x)
+      const li = h('li', x.isMe ? 'me' : '', `<span>${x.isMe ? 'あなた' : esc(x.name)}</span>`)
       li.style.animationDelay = `${this.clock.scale(400 + 150 * i)}ms`
       list.append(li)
     })
-  }
-
-  // 名前の行を探すときの鍵。本番は同じ名前の人がいるので、参加者の番号で見分ける
-  private nameKey(x: { name: string; idx?: number }): string {
-    return this.live && x.idx !== undefined ? `#${x.idx}` : x.name
   }
 
   // 名前は会場がいちばん沸く情報なので、大きく出す。名前があるときは、会場ビュー（デモ用）の場所まで欄を広げる。
@@ -471,74 +328,15 @@ export class StageView {
     this.fitNames()
   }
 
-  // ---- 景品（当たった瞬間はスマホで見せる。大画面は名前と結果だけ） --------
+  // ---- 終わり ---------------------------------------------------------------
 
-  private onPrizeTime(m: MsgOf<'prizeTime'>): void {
-    const list = this.$('.st-names')
-    list.innerHTML = ''
-    // 【C】のような記号だけでは伝わらないので、「景品 C」と書く
-    const label = (e: PrizeEntry) =>
-      e.rarity === null
-        ? 'ガラポンではずれ'
-        : `${e.kind === 'challenge' ? 'チャレンジ成功 ' : ''}景品 ${e.rarity}${e.rankUp ? '（ランクアップ）' : ''}`
-    this.addNames(
-      m.entries.slice(0, 12).map((e) => ({ name: e.name, isMe: e.isMe, idx: e.idx, label: label(e) })),
-      '',
-    )
-    if (m.entries.length > 12) list.append(h('li', 'more', `ほか ${fmt(m.entries.length - 12)} 人`))
-    this.fitNames()
-    if (m.lastOne) {
-      this.eventOn(m.lastOne.durationMs)
-      const pool = m.entries.filter((e) => e.kind === 'normal')
-      this.lastOneBrief?.close()
-      this.lastOneBrief = null
-      this.lastOne?.abort()
-      this.lastOne = new AbortController()
-      void playLastOneGarapon(this.root, {
-        signal: this.lastOne.signal,
-        speed: this.clock.speed,
-        prizes: pool.filter((e) => e.rarity).length,
-        dropAt: m.lastOne.dropAt,
-        durationMs: m.lastOne.durationMs,
-        entrants: pool.map((e) => ({ name: e.name, isMe: e.isMe, win: e.rarity !== null })),
-      })
-    }
-  }
-
+  // ビンゴした人が景品の数に届いた（または番号が尽きた）。ファンファーレのあと、BGM を締めの曲にする
   private onGameOver(m: MsgOf<'gameOver'>): void {
     this.setTotals(m.totals)
-    this.showOverlay(finHtml(m.totals, m.leftoverUpper))
+    this.showOverlay(finHtml(m.totals))
     sfx.fanfare('big')
     this.fx.rain(500, RAINBOW)
-  }
-
-  // ---- ダブルチャンス -------------------------------------------------------
-
-  private onDcEntry(m: MsgOf<'dcEntry'>): void {
-    this.hideOverlay()
-    this.cancelAll()
-    this.eventOn()
-    this.setScene('cooldown')
-    this.dc?.destroy()
-    // デモでは同じ PC から鳴るので、自分がガラポンを回すときは音をスマホ側に任せる（本番は大画面が鳴らす）
-    this.dc = new DoubleChanceStage(this.root, { speed: this.clock.speed, sound: !m.meEligible })
-    this.dc.entry(m.seconds)
-  }
-
-  private onDcSpin(m: MsgOf<'dcSpin'>): void {
-    if (!this.dc && this.live) {
-      // 本番で、エントリーの受付のあとにつないだ: ガラポンの画面を、ここで用意する（当たった人の発表を落とさない）
-      this.hideOverlay()
-      this.cancelAll()
-      this.eventOn()
-      this.setScene('cooldown')
-      this.dc = new DoubleChanceStage(this.root, { speed: this.clock.speed })
-    }
-    const dc = this.dc
-    if (!dc) return
-    dc.setEntrants(m.entrants)
-    dc.spin()
-    m.winners.forEach((w, i) => this.later(5000 + i * 900, () => dc.addWinner(w)))
+    this.later(4000, () => this.setScene('cooldown'))
   }
 
   // ---- 共通 -----------------------------------------------------------------
@@ -569,20 +367,19 @@ export class StageView {
   }
 }
 
-// 景品がぜんぶ出たあとの画面（ダブルチャンスを待つ間、出したままにする）
-function finHtml(totals: Totals, leftoverUpper: number): string {
+// 終わりの画面（出したままにする）。景品が残ったまま番号が尽きたときは、そう書く
+function finHtml(totals: Totals): string {
   return `
       <div class="fin">
-        <h2 class="st-head">景品が ぜんぶ出ました！</h2>
+        <h2 class="st-head">${totals.prizesLeft > 0 ? '番号が ぜんぶ出ました！' : '景品が ぜんぶ出ました！'}</h2>
         <div class="fin-stats"><span>出た番号 <b>${totals.drawCount}</b> 個</span><span>ビンゴ <b>${fmt(totals.winners)}</b> 人</span></div>
-        <p>${leftoverUpper ? `残った上位景品 ${leftoverUpper} 個は、ダブルチャンスへ！ ` : ''}このあとは、ダブルチャンス！</p>
+        <p>おつかれさまでした</p>
       </div>`
 }
 
 // 番号が出たあと、カードの帯に出す結果の言葉（会場で何が起きたか）
 function resultWord(m: MsgOf<'numberRevealed'>): string {
   if (m.newBingo > 0) return `ビンゴ ${fmt(m.newBingo)} 人！`
-  if (m.challengeWins.length > 0) return `チャレンジ成功 ${fmt(m.challengeWins.length)} 人！`
   if (m.newReach > 0) return `リーチ +${fmt(m.newReach)} 人`
   return 'ビンゴなし'
 }
@@ -590,7 +387,6 @@ function resultWord(m: MsgOf<'numberRevealed'>): string {
 // 会場ビュー: 仮想参加者全員のスマホを点で並べる（デモ専用。一人では見られない「会場が光る」様子を見る窓）
 class Venue {
   private readonly ctx: CanvasRenderingContext2D
-  private mode: 'idle' | 'rainbow' = 'idle'
   private flashN = 0
   private flashDraw = 0
   private flashUntil = 0
@@ -609,18 +405,11 @@ class Venue {
   reset(size: number): void {
     const step = Math.max(1, Math.ceil(size / 1000))
     this.label.textContent = `会場のようす（デモ: ${fmt(size)} 人ぶん${step > 1 ? `・${step} 人に 1 人を表示` : ''}）`
-    this.mode = 'idle'
     this.flashN = 0
     this.refresh()
   }
 
-  rainbow(): void {
-    this.mode = 'rainbow'
-    this.run(5000)
-  }
-
   reveal(n: number, drawNo: number): void {
-    this.mode = 'idle'
     this.flashN = n
     this.flashDraw = drawNo
     this.flashUntil = performance.now() + 1500
@@ -639,13 +428,7 @@ class Venue {
 
   private loop(t: number): void {
     this.draw(t)
-    if (t < this.until) {
-      this.raf = requestAnimationFrame((tt) => this.loop(tt))
-    } else {
-      this.raf = 0
-      this.mode = 'idle'
-      this.draw(t)
-    }
+    this.raf = t < this.until ? requestAnimationFrame((tt) => this.loop(tt)) : 0
   }
 
   private draw(t: number): void {
@@ -669,14 +452,10 @@ class Venue {
     for (let i = 0; i < players.length; i += step, k++) {
       const p = players[i]
       let color = '#1c2445'
-      if (this.mode === 'rainbow') {
-        color = `hsl(${(t / 11 + k * 7) % 360} 90% 62%)` // 明るさは一定のまま、色だけゆっくり回す
-      } else if (spot && p.bingoDraw === this.flashDraw) {
+      if (spot && p.bingoDraw === this.flashDraw) {
         color = `hsl(${(t / 6 + k * 13) % 360} 95% 65%)` // 今回ビンゴの人を虹色に（係員が見つける目印にもなる）
       } else if (flash > 0 && p.cells.includes(this.flashN)) {
         color = `rgba(245, 197, 66, ${0.35 + 0.65 * flash})`
-      } else if (p.challenge) {
-        color = '#b98cff'
       } else if (p.bingoDraw !== null) {
         color = '#8a6d1d'
       } else if (p.reach > 0) {

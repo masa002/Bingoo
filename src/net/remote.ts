@@ -206,8 +206,6 @@ class Remote implements Link {
   send(cmd: Cmd): void {
     if (this.dead) return
     const live = this.conn?.got === true
-    // 途中経過は、次がすぐ来る。つながっていない間の分は取っておかない（大事な操作の場所を取らせない）
-    if (!live && cmd.type === 'questProgress') return
     const text = JSON.stringify(cmd)
     // 待っている間に同じ操作を何度押しても、1 回分にする
     if (this.out.some((q) => q.text === text)) return

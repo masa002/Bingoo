@@ -12,7 +12,7 @@ const SCENES: ReadonlyArray<readonly [BgmScene, string]> = [
   ['reach', 'リーチ期'],
   ['bingo', 'ビンゴ期'],
   ['final', 'オーラス'],
-  ['cooldown', 'ダブルチャンスと締め'],
+  ['cooldown', '締め'],
 ]
 const NAME = new Map<BgmScene, string>(SCENES)
 const GROUP = '音: BGM'

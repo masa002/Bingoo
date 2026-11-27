@@ -1,10 +1,8 @@
 import qrcode from 'qrcode-generator'
-import { PrizeStock, type PrizeNames, type Rarity } from '../core/prizes'
-import type { Rng } from '../core/rng'
 import { ApiError, type Api, type Link, type LinkState } from '../net/link'
 import type { Msg, MsgOf, Phase, Totals } from '../net/protocol'
 import { apiBase, connect, createApi } from '../net/remote'
-import type { CreateRes, LiveSettings, LoginRes, ResultRow } from '../net/wire'
+import { SETTINGS_LIMITS, type CreateRes, type LiveSettings, type LoginRes, type ResultRow } from '../net/wire'
 import { esc, fmt, h, q } from '../ui/dom'
 import './host.css'
 
@@ -114,72 +112,49 @@ function urlRow(label: string, url: string, open: string | null): string {
 }
 
 // ---- 景品の数 ---------------------------------------------------------------
-// 呼び方は大画面に合わせる（「景品」「上位景品」）。「下位」は、お客さんの前では使わない言葉なので出さない
+// ビンゴした人がこの数に届いたら、ゲームは終わる。だれに渡すかは会場で決めるので、アプリが持つのは数だけ
 
-type CountKey = 'lower' | 'upper' | 'dc'
+const [PRIZES_MIN, PRIZES_MAX] = SETTINGS_LIMITS.prizes
+const PRIZES_INIT = 30
+const PRIZE_PRESETS = [5, 10, 30, 50]
 
-const COUNTS: readonly { k: CountKey; label: string; note: string; presets: number[]; min: number; max: number; init: number }[] = [
-  { k: 'lower', label: '景品', note: 'ビンゴした人が、1 つずつもらえます', presets: [5, 10, 30, 50], min: 1, max: 1000, init: 30 },
-  { k: 'upper', label: '上位景品', note: '上位チャレンジに成功した人がもらえます。残ったら、ダブルチャンスに回ります', presets: [3, 5, 8, 10], min: 0, max: 200, init: 8 },
-  { k: 'dc', label: 'ダブルチャンスの景品', note: '最後のガラポンで当たった人がもらえます', presets: [3, 5, 10], min: 0, max: 200, init: 5 },
-]
-
-function countsHtml(values: Partial<Record<CountKey, number>>): string {
-  return COUNTS.map(
-    (c) => `<div class="lh-count" data-k="${c.k}">
-      <label>${c.label}<span class="lh-num"><input type="number" inputmode="numeric" min="${c.min}" max="${c.max}" value="${values[c.k] ?? c.init}" /> 個</span></label>
-      <div class="lh-chips">${c.presets.map((v) => `<button type="button" data-v="${v}">${v}</button>`).join('')}</div>
-      <small>${c.note}</small>
-    </div>`,
-  ).join('')
+// 景品の数の欄。ゲームを作る画面と、やり直しの窓で同じものを使う
+function prizesHtml(value: number): string {
+  return `<div class="lh-count">
+      <label>景品の数<span class="lh-num"><input type="number" inputmode="numeric" min="${PRIZES_MIN}" max="${PRIZES_MAX}" value="${value}" /> 個</span></label>
+      <div class="lh-chips">${PRIZE_PRESETS.map((v) => `<button type="button" data-v="${v}">${v}</button>`).join('')}</div>
+      <small>ビンゴした人がこの数になったら、ゲームは終わります</small>
+    </div>`
 }
 
-// 数字のボタンを押したら、その数を入れる。数が変わるたびに onChange を呼ぶ
-function bindCounts(root: HTMLElement, onChange: () => void): void {
-  const mark = () => {
-    root.querySelectorAll<HTMLElement>('.lh-count').forEach((row) => {
-      const value = q<HTMLInputElement>(row, 'input').value
-      row.querySelectorAll<HTMLButtonElement>('[data-v]').forEach((b) => b.classList.toggle('on', b.dataset.v === value))
-    })
-    onChange()
-  }
-  root.querySelectorAll<HTMLElement>('.lh-count').forEach((row) => {
-    const input = q<HTMLInputElement>(row, 'input')
-    input.addEventListener('input', mark)
-    row.querySelectorAll<HTMLButtonElement>('[data-v]').forEach((b) =>
-      b.addEventListener('click', () => {
-        input.value = b.dataset.v ?? ''
-        mark()
-      }),
-    )
+// 数字のボタンを押したら、その数を入れる。欄から出たら、範囲の中の数に直して見せる
+function bindPrizes(root: HTMLElement): void {
+  const input = q<HTMLInputElement>(root, '.lh-count input')
+  const chips = root.querySelectorAll<HTMLButtonElement>('.lh-count [data-v]')
+  const mark = () => chips.forEach((b) => b.classList.toggle('on', b.dataset.v === input.value))
+  input.addEventListener('input', mark)
+  input.addEventListener('change', () => {
+    input.value = String(readPrizes(root))
+    mark()
   })
+  chips.forEach((b) =>
+    b.addEventListener('click', () => {
+      input.value = b.dataset.v ?? ''
+      mark()
+    }),
+  )
   mark()
 }
 
-function readCounts(root: HTMLElement): Record<CountKey, number> {
-  const out = { lower: 0, upper: 0, dc: 0 }
-  for (const c of COUNTS) {
-    const n = Math.round(Number(q<HTMLInputElement>(root, `.lh-count[data-k="${c.k}"] input`).value))
-    out[c.k] = Number.isFinite(n) ? Math.min(c.max, Math.max(c.min, n)) : c.init
-  }
-  return out
-}
-
-// ランクごとの数。分け方は core の PrizeStock が決めているので、同じ式をここに写さず、実際に作って数える
-function rankCounts(lower: number, upper: number): Record<Rarity, number> {
-  const stock = new PrizeStock(lower, upper, { shuffle: <T>(x: T[]) => x } as unknown as Rng)
-  return { C: stock.left('C'), R: stock.left('R'), SR: stock.left('SR'), UR: stock.left('UR') }
+// 入れた数を、決まった範囲（SETTINGS_LIMITS）の整数にして読む。数でなければ、欄のはじめの値
+function readPrizes(root: HTMLElement): number {
+  const input = q<HTMLInputElement>(root, '.lh-count input')
+  const n = Math.round(Number(input.value))
+  if (!input.value.trim() || !Number.isFinite(n)) return Number(input.defaultValue) || PRIZES_INIT
+  return Math.min(PRIZES_MAX, Math.max(PRIZES_MIN, n))
 }
 
 // ---- ゲームを作る（?host） --------------------------------------------------
-
-const NAME_ROWS: readonly { k: Rarity | 'DC'; label: string }[] = [
-  { k: 'C', label: '景品 C' },
-  { k: 'R', label: '景品 R' },
-  { k: 'SR', label: '上位景品 SR' },
-  { k: 'UR', label: '上位景品 UR' },
-  { k: 'DC', label: 'ダブルチャンス' },
-]
 
 export function mountCreate(app: HTMLElement, _params: URLSearchParams): void {
   const api = createApi(apiBase())
@@ -196,13 +171,7 @@ export function mountCreate(app: HTMLElement, _params: URLSearchParams): void {
         <label class="lh-field"><span>管理キー</span>
           <input type="password" name="adminKey" autocomplete="off" spellcheck="false" />
         </label>
-        <h2>景品の数</h2>
-        <div class="lh-counts">${countsHtml({})}</div>
-        <details class="lh-names">
-          <summary>景品の名前を入れる<small>入れなければ、見本の名前で始まります</small></summary>
-          <p class="lh-note">1 行に 1 個ずつ書いてください。数より少ないときは、上から順にくり返して使います。C → R → SR → UR の順に、いい景品です</p>
-          ${NAME_ROWS.map((r) => `<label class="lh-field" data-rank="${r.k}"><span>${r.label}<i></i></span><textarea rows="3" placeholder="1 行に 1 個"></textarea></label>`).join('')}
-        </details>
+        <div class="lh-counts">${prizesHtml(PRIZES_INIT)}</div>
         <p class="lh-note">主催コンソールに入るときは、主催キーと、認証アプリ（Google Authenticator など）に出る 6 けたの数字の両方が要ります。作ったあとに、司会をする人のスマホで認証アプリに登録します</p>
         <p class="lh-error" role="alert" hidden></p>
         <button class="lh-primary" type="submit">ゲームを作る</button>
@@ -217,12 +186,7 @@ export function mountCreate(app: HTMLElement, _params: URLSearchParams): void {
     error.hidden = !text
   }
 
-  // 名前の欄の見出しに、そのランクが何個になるかを出す（名前をいくつ書けばいいかが分かる）
-  bindCounts(form, () => {
-    const c = readCounts(form)
-    const ranks: Record<string, number> = { ...rankCounts(c.lower, c.upper), DC: c.dc }
-    for (const r of NAME_ROWS) q(form, `[data-rank="${r.k}"] i`).textContent = `（${ranks[r.k]} 個）`
-  })
+  bindPrizes(form)
 
   form.addEventListener('submit', (e) => {
     e.preventDefault()
@@ -233,16 +197,7 @@ export function mountCreate(app: HTMLElement, _params: URLSearchParams): void {
       q<HTMLInputElement>(form, '[name="adminKey"]').focus()
       return
     }
-    const prizeNames: PrizeNames = {}
-    for (const r of NAME_ROWS) {
-      const lines = q<HTMLTextAreaElement>(form, `[data-rank="${r.k}"] textarea`)
-        .value.split(/\r?\n/)
-        .map((s) => s.trim().slice(0, 40))
-        .filter(Boolean)
-        .slice(0, 1000)
-      if (lines.length) prizeNames[r.k] = lines
-    }
-    const settings: LiveSettings = { ...readCounts(form), ...(Object.keys(prizeNames).length ? { prizeNames } : {}) }
+    const settings: LiveSettings = { prizes: readPrizes(form) }
     fail('')
     // 2 回押して、ゲームを 2 つ作らないように
     submit.disabled = true
@@ -439,8 +394,6 @@ function showLogin(root: HTMLElement, api: Api, code: string, totp: boolean, not
   })
 }
 
-const HOW: Record<ResultRow['how'], string> = { bingo: 'ビンゴ', challenge: '上位チャレンジ', 'double-chance': 'ダブルチャンス' }
-
 // カードの No.。スマホの上に出ている形（No.00042）のままにする（景品を渡すときに、見比べるだけで済むように）
 function cardNoText(n: number | undefined): string {
   return typeof n === 'number' && n > 0 ? `No.${String(n).padStart(5, '0')}` : '–'
@@ -477,18 +430,9 @@ const CONSOLE_HTML = `
       <div class="lh-stat"><span>参加</span><b data-k="players">0</b><small>人</small><em data-k="bots"></em></div>
       <div class="lh-stat"><span>つながっている端末</span><b data-k="connected">–</b><small>台</small></div>
       <div class="lh-stat"><span>抽選</span><b data-k="draws">0</b><small>回</small></div>
-      <div class="lh-stat"><span>景品 残り</span><b data-k="lower">–</b><small data-k="lowerOf">個</small></div>
-      <div class="lh-stat"><span>上位景品 残り</span><b data-k="upper">–</b><small data-k="upperOf">個</small></div>
+      <div class="lh-stat"><span>景品 残り</span><b data-k="left">–</b><small data-k="leftOf">個</small></div>
       <div class="lh-stat"><span>リーチ</span><b data-k="reach">0</b><small>人</small></div>
       <div class="lh-stat"><span>ビンゴ</span><b data-k="winners">0</b><small>人</small></div>
-    </section>
-    <section class="lh-panel lh-events">
-      <h2>イベントを起こす<small>押すと、次の「次へ」で起きます</small></h2>
-      <div class="lh-btns">
-        <button type="button" class="lh-btn" data-ev="wild">🌈 全員確定（虹玉）</button>
-        <button type="button" class="lh-btn" data-ev="mole">モグラ撃退クエスト</button>
-      </div>
-      <p class="lh-note">押さなくても、景品の減り方に合わせて自動で出ます（ビンゴが速すぎればモグラ撃退、なかなか出なければ虹玉）</p>
     </section>
   </div>
   <div class="lh-col">
@@ -500,19 +444,20 @@ const CONSOLE_HTML = `
       </div>
     </section>
     <section class="lh-panel lh-results">
-      <h2>当選者<small data-k="resultCount"></small></h2>
+      <h2>ビンゴした人<small data-k="resultCount"></small></h2>
       <div class="lh-btns">
         <button type="button" class="lh-btn lh-reload">更新</button>
         <button type="button" class="lh-btn lh-csv" disabled>CSV で保存</button>
       </div>
-      <p class="lh-note lh-results-msg">まだ当選者はいません</p>
+      <p class="lh-note lh-results-msg">まだビンゴした人はいません</p>
+      <p class="lh-warn lh-over" hidden></p>
       <div class="lh-warn lh-results-auth" hidden>
         <p>もう一度ログインすると、一覧が見られます</p>
         <button type="button" class="lh-btn lh-relogin">ログインし直す</button>
       </div>
       <div class="lh-table" hidden>
         <table>
-          <thead><tr><th>名前</th><th>No.</th><th>景品</th><th>ランク</th><th>もらい方</th></tr></thead>
+          <thead><tr><th>順番</th><th>名前</th><th>カードの No.</th><th>そろった番号</th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
@@ -526,7 +471,7 @@ const CONSOLE_HTML = `
       <p class="lh-note">本番の前に、流れを確かめるための人です。足した人は、あとから消せません</p>
       <h3>最初からやり直す</h3>
       <div class="lh-btns"><button type="button" class="lh-btn lh-danger lh-reset">最初からやり直す…</button></div>
-      <p class="lh-note">番号も当選者も消して、受付からやり直します。参加している人は、そのまま残ります</p>
+      <p class="lh-note">番号もビンゴした人も消して、受付からやり直します。参加している人は、そのまま残ります</p>
     </details>
     <p class="lh-hash"></p>
   </div>
@@ -560,8 +505,6 @@ class HostConsole {
 
   // いまの状況の 1 行。届いたメッセージごとに決める。null のときは、フェーズから決める
   private event: (() => string) | null = null
-  private dcCount = 0
-  private armed: 'wild' | 'mole' | null = null // 次の「次へ」で起きるイベント
 
   // 主ボタンの二度押しを防ぐ
   private awaiting = false // 押した。サーバーの返事（host）を待っている
@@ -647,17 +590,6 @@ class HostConsole {
       auto.blur()
     })
 
-    this.el.querySelectorAll<HTMLButtonElement>('[data-ev]').forEach((b) =>
-      b.addEventListener('click', () => {
-        // もう一度押すと、取り消す
-        const kind = this.armed === b.dataset.ev ? null : (b.dataset.ev as 'wild' | 'mole')
-        this.link.send({ type: 'trigger', kind })
-        this.armed = kind
-        b.blur()
-        this.render()
-      }),
-    )
-
     this.el.querySelectorAll<HTMLButtonElement>('[data-bots]').forEach((b) =>
       b.addEventListener('click', () => {
         const count = Number(b.dataset.bots)
@@ -707,7 +639,7 @@ class HostConsole {
     // 押したときに見ていた進行の位置を付ける。サーバーは、いまの位置と違えば捨てる
     // （もう 1 人の主催が先に押していたら、こちらの 1 回は効かない。2 回進まない）
     this.link.send(this.lastStep ? { type: 'next', from: this.lastStep } : { type: 'next' })
-    // 返事が来るまで押せなくする。続けて押すと、次の段階のボタン（「参加をしめきる」など）まで押したことになる
+    // 返事が来るまで押せなくする。続けて押すと、次の段階のボタン（受付のあとの「次へ」など）まで押したことになる
     this.awaiting = true
     this.later(2500, () => {
       this.awaiting = false
@@ -746,7 +678,6 @@ class HostConsole {
         this.hash = m.deckHash
         this.players = m.live?.count ?? m.size
         this.event = null
-        this.armed = null
         this.notice('')
         void this.loadResults()
         break
@@ -759,53 +690,23 @@ class HostConsole {
         this.awaiting = false
         this.players = m.players
         this.hash = m.deckHash
-        this.armed = m.event
-        // 当選者の一覧は、発表が終わってから取り直す（ガラポンの最中に取ると、大画面より先に見えてしまう）
-        if ((m.phase !== before?.phase || m.hold !== before?.hold) && (m.phase === 'done' || (m.phase === 'dc-spin' && m.hold))) void this.loadResults()
+        // 終わったら、ビンゴした人の一覧を取り直す
+        if (m.phase !== before?.phase && m.phase === 'done') void this.loadResults()
         break
       }
       case 'joined':
         this.players = m.count
         break
-      case 'eventPlay':
-        this.turnStarted()
-        this.event = () => '🌈 全員確定（虹玉）！'
-        break
-      case 'questBrief':
-        this.turnStarted()
-        this.event = () => `緊急クエスト「モグラ撃退」の説明中 — 説明が終わったら「スタート」（${m.autoMs ? `自動進行: ${m.autoMs / 1000} 秒で開始` : '押さなくても 60 秒で開始'}）`
-        break
-      case 'lastOneBrief':
-        this.event = () => `ラストワン争奪の説明中 — 景品 ${n(m.prizes)} 個を ${n(m.entrants.length)} 人で。説明が終わったら「スタート」（${m.autoMs ? `自動進行: ${m.autoMs / 1000} 秒で開始` : '押さなくても 60 秒で開始'}）`
-        break
-      case 'questStart':
-        this.event = () => `モグラ撃退の最中 — みんながスマホでたたいています（リーチの ${n(m.targets)} 人がピンチ）`
-        break
-      case 'questProgress':
-        return
-      case 'questResult':
-        this.event = () => `モグラ撃退の結果 — 守った ${n(m.defended)} 人／やられた ${n(m.lost)} 人`
-        break
       case 'finalBall':
-        this.turnStarted()
+        this.notice('')
         this.event = () => `この 1 球で、景品がなくなります（残り ${n(m.prizesLeft)} 個）`
         break
       case 'drawScheduled':
-        this.turnStarted()
+        this.notice('')
         this.event = () => `抽選中（${n(m.drawNo)} 回目）— まもなく番号が出ます`
         break
-      case 'numberRevealed': {
-        const extra = [m.newBingo ? `ビンゴ ${n(m.newBingo)} 人` : '', m.challengeWins.length ? `上位チャレンジ成功 ${n(m.challengeWins.length)} 人` : ''].filter(Boolean).join('・')
-        this.event = () => `${m.label} が出ました（${extra || '結果を表示中'}）`
-        break
-      }
-      case 'prizeTime':
-        if (m.lastOne) this.event = () => 'ラストワン争奪 — 同時にビンゴした人が、スマホでガラポン中'
-        else if (m.entries.some((e) => e.choice?.allowed)) this.event = () => '景品を開けています — 受け取るか上位チャレンジか、スマホで選んでもらっています'
-        else this.event = () => '景品を開けています'
-        break
-      case 'choices':
-        if (m.challengers.length) this.event = () => `${n(m.challengers.length)} 人が、上位チャレンジに進みました`
+      case 'numberRevealed':
+        this.event = () => `${m.label} が出ました（${m.newBingo ? `ビンゴ ${n(m.newBingo)} 人` : '結果を表示中'}）`
         break
       case 'idle':
         this.event = () =>
@@ -818,36 +719,14 @@ class HostConsole {
         this.event = () => `待機中 — 抽選 ${n(m.totals.drawCount)} 回目まで進めました。「次へ」で次の抽選`
         break
       case 'gameOver':
-        this.event = () => '景品がぜんぶ出ました。「ダブルチャンスへ」で進む'
-        void this.loadResults()
-        break
-      case 'dcEntry':
-        this.dcCount = 0
-        this.event = () => `ダブルチャンスの参加を受付中（いま ${n(this.dcCount)} 人）—「参加をしめきる」で進む（押さなくても ${m.seconds} 秒でしめきります）`
-        break
-      case 'dcEntrants':
-        this.dcCount = m.count
-        break
-      case 'dcSpin':
-        this.event = () => `ガラポン中（参加 ${n(m.entrants)} 人）— このあと当たった人を発表します`
-        break
-      case 'dcEnd':
         this.event = null // フェーズ（done）の言葉を出す
         void this.loadResults()
         break
       case 'notice':
         this.notice(m.text)
         return
-      default:
-        break
     }
     this.render()
-  }
-
-  // 次の抽選かイベントが始まった。前の知らせと、手で起こしたイベントの印を消す
-  private turnStarted(): void {
-    this.armed = null
-    this.notice('')
   }
 
   private notice(text: string): void {
@@ -860,27 +739,18 @@ class HostConsole {
 
   // host がまだ届いていないとき（つないだ直後）は、フェーズから決める。
   // 押しても効かない場面で押せてしまうことはあるが、サーバーが受け流すので害はない
-  private flow(): { phase: Phase; busy: boolean; hold: string | null; auto: boolean } {
-    if (this.host) return this.host
-    const hold = this.phase === 'dc-entry' ? '参加をしめきる ▶' : this.phase === 'dc-spin' ? '締めくくりへ ▶' : null
-    return { phase: this.phase, busy: false, hold, auto: false }
+  private flow(): { phase: Phase; busy: boolean; auto: boolean } {
+    return this.host ?? { phase: this.phase, busy: false, auto: false }
   }
 
-  private phaseStatus(f: { phase: Phase; busy: boolean; hold: string | null }): string {
+  private phaseStatus(f: { phase: Phase; busy: boolean }): string {
     switch (f.phase) {
       case 'reception':
         return this.players === 0 ? '受付中 — まだだれも参加していません' : '受付中 — 参加がそろったら「受付を締め切って開始」'
       case 'playing':
-        if (f.hold) return `ゲーム中 —「${f.hold.replace(' ▶', '')}」で進む`
         return f.busy ? 'ゲーム中 — 大画面の動きが終わるまで、少し待ってください' : `待機中 — 抽選 ${fmt(this.totals?.drawCount ?? 0)} 回目まで終了。「次へ」で次の抽選`
-      case 'over':
-        return '景品がぜんぶ出ました。「ダブルチャンスへ」で進む'
-      case 'dc-entry':
-        return 'ダブルチャンスの参加を受付中 —「参加をしめきる」で進む'
-      case 'dc-spin':
-        return f.hold ? '当たった人を発表中 — 読み上げが終わったら「締めくくりへ」' : 'ガラポン中 — このあと当たった人を発表します'
       case 'done':
-        return 'おつかれさまでした。景品を渡すときは、「当選者」の一覧を見てください'
+        return 'おつかれさまでした。景品を渡すときは、「ビンゴした人」の一覧を見てください'
     }
   }
 
@@ -894,17 +764,15 @@ class HostConsole {
     link.textContent = live ? 'つながっています' : this.linkState.status === 'retrying' ? 'つなぎ直しています…' : 'つないでいます…'
 
     // いまの状況の 1 行
-    // 終わったら、終わりの言葉にする（進行の状態は、大画面への知らせより 0.7 秒ほど先に届く。その間に、前の「ガラポン中」を出さない）
+    // 終わったら、終わりの言葉にする（進行の状態は、大画面への知らせより 0.7 秒ほど先に届く。その間に、前の「抽選中」などを出さない）
     let status = this.event && f.phase !== 'done' ? this.event() : this.phaseStatus(f)
-    // 発表のあとは新しいメッセージが来ないので、合図待ちになったことはここで出す（デモと同じ）
-    if (f.hold && f.phase === 'dc-spin') status = '当たった人を発表中 — 読み上げが終わったら「締めくくりへ」'
     // 切れている間はボタンを押せない。なぜ押せないのかを、いちばん読む場所に出す
     if (!this.ready) status = 'つないでいます…'
     else if (!live) status = 'つなぎ直しています… つながるまで、少し待ってください'
     this.$('.lh-status').textContent = status
 
-    // 主ボタン。司会の合図を待っている間（説明の画面、当選者の発表）は、同じボタンがその合図になる
-    const label = f.hold ?? (f.phase === 'reception' ? '受付を締め切って開始 ▶' : f.phase === 'over' ? 'ダブルチャンスへ ▶' : f.phase === 'dc-entry' ? '参加をしめきる ▶' : '次へ ▶')
+    // 主ボタン。受付中は「受付を締め切って開始」、ゲーム中は「次へ」
+    const label = f.phase === 'reception' ? '受付を締め切って開始 ▶' : '次へ ▶'
     const now = performance.now()
     if (label !== this.lastLabel) {
       // 名前が変わった瞬間に押すと、前のつもりで次の操作をしてしまう。ひと呼吸だけ押せなくする
@@ -916,7 +784,7 @@ class HostConsole {
     }
     const next = this.$<HTMLButtonElement>('.lh-next')
     next.textContent = label
-    const cannot = !f.hold && (f.busy || f.phase === 'dc-spin' || f.phase === 'done' || (f.phase === 'reception' && this.players === 0))
+    const cannot = f.busy || f.phase === 'done' || (f.phase === 'reception' && this.players === 0)
     // 切れている間に押した分は、つながったときにまとめて届いてしまう。つながっている間だけ押せるようにする
     next.disabled = !this.ready || !live || this.awaiting || now < this.guardUntil || cannot
 
@@ -931,28 +799,29 @@ class HostConsole {
     set('bots', this.host?.bots ? `うち仮想 ${fmt(this.host.bots)} 人` : '')
     set('connected', this.host ? fmt(this.host.connected) : '–')
     set('draws', fmt(t?.drawCount ?? this.host?.drawCount ?? 0))
-    set('lower', t ? fmt(t.lowerLeft) : '–')
-    set('lowerOf', t ? `/ ${fmt(t.lowerTotal)} 個` : '個')
-    set('upper', t ? fmt(t.upperLeft) : '–')
-    set('upperOf', t ? `/ ${fmt(t.upperTotal)} 個` : '個')
+    set('left', t ? fmt(t.prizesLeft) : '–')
+    set('leftOf', t ? `/ ${fmt(t.prizes)} 個` : '個')
     set('reach', fmt(t?.reachHolders ?? 0))
     set('winners', fmt(t?.winners ?? 0))
 
-    // イベントとリハーサル
-    const canEvent = this.ready && live && (f.phase === 'reception' || f.phase === 'playing')
-    this.el.querySelectorAll<HTMLButtonElement>('[data-ev]').forEach((b) => {
-      b.disabled = !canEvent
-      b.classList.toggle('on', canEvent && this.armed === b.dataset.ev)
-    })
+    // 最後の番号で、景品の数より多い人がそろった（同じ番号の人は全員ビンゴにする）。だれに渡すかは、会場で決めてもらう
+    const over = this.$('.lh-over')
+    over.hidden = !t || t.winners <= t.prizes
+    over.textContent =
+      t && t.winners > t.prizes
+        ? `最後の番号で、景品より多い人がそろいました（ビンゴ ${fmt(t.winners)} 人・景品 ${fmt(t.prizes)} 個）。だれが受け取るかは、会場で決めてください`
+        : ''
+
+    // リハーサル
     const canBots = this.ready && live && f.phase === 'reception'
     this.el.querySelectorAll<HTMLButtonElement>('[data-bots]').forEach((b) => (b.disabled = !canBots))
     this.$<HTMLButtonElement>('.lh-reset').disabled = !this.ready || !live
 
-    this.$('.lh-hash').textContent = this.hash ? `抽選順と景品の並びのハッシュ ${this.hash}` : ''
+    this.$('.lh-hash').textContent = this.hash ? `抽選順のハッシュ ${this.hash}` : ''
   }
 
   // ログインの期限。ふだんは控えめに出し、残り 2 時間を切ったら目立たせて、その場でログインし直せるようにする。
-  // 期限が過ぎても、つながっている間は進行を続けられる（当選者の一覧を取るときだけ、ログインし直しが要る）
+  // 期限が過ぎても、つながっている間は進行を続けられる（ビンゴした人の一覧を取るときだけ、ログインし直しが要る）
   private renderExpiry(): void {
     if (this.dead) return
     const left = this.expiresAt - Date.now()
@@ -1054,51 +923,44 @@ class HostConsole {
   }
 
   private askReset(): void {
-    const now = this.host?.settings // いまの景品の数と名前（サーバーから届いている）
+    const now = this.host?.settings // いまの景品の数（サーバーから届いている）
     const t = this.totals
     const bots = this.host?.bots ?? 0
-    // 当選者がいるなら、消える前に一覧を保存できるようにする（一覧は、いまの分を取り直しておく）
+    // ビンゴした人がいるなら、消える前に一覧を保存できるようにする（一覧は、いまの分を取り直しておく）
     const winners = this.rows.length > 0 || (t?.winners ?? 0) > 0
     if (winners) void this.loadResults()
     this.confirm({
       title: '最初からやり直しますか？',
       body: `
-        <p>番号も当選者も、ぜんぶ消えます。参加している人はそのまま残って、カードは配り直しになります。</p>
+        <p>番号もビンゴした人も、ぜんぶ消えます。参加している人はそのまま残って、カードは配り直しになります。</p>
         ${
           winners
             ? `<div class="lh-warn lh-reset-csv">
-          <p>当選者の一覧は消えます。残すなら、先に保存してください</p>
+          <p>ビンゴした人の一覧は消えます。残すなら、先に保存してください</p>
           <button type="button" class="lh-btn lh-csv"${this.rows.length ? '' : ' disabled'}>CSV で保存</button>
         </div>`
             : ''
         }
         ${bots ? `<p>仮想の参加者 ${fmt(bots)} 人も、そのまま残ります。</p>` : ''}
         <label class="lh-check lh-change"><input type="checkbox" /> 景品の数も変える</label>
-        <div class="lh-counts" hidden>
-          ${countsHtml({ lower: now?.lower ?? t?.lowerTotal, upper: now?.upper ?? t?.upperTotal, dc: now?.dc })}
-        </div>`,
+        <div class="lh-counts" hidden>${prizesHtml(now?.prizes ?? t?.prizes ?? PRIZES_INIT)}</div>`,
       ok: 'ぜんぶ消して、最初からやり直す',
       setup: (body) => {
         const change = q<HTMLInputElement>(body, '.lh-change input')
         const counts = q(body, '.lh-counts')
-        bindCounts(counts, () => {})
+        bindPrizes(counts)
         change.addEventListener('change', () => (counts.hidden = !change.checked))
         body.querySelector('.lh-csv')?.addEventListener('click', () => this.saveCsv())
       },
       onOk: (body) => {
-        if (!q<HTMLInputElement>(body, '.lh-change input').checked) {
-          // 設定を付けなければ、サーバーがいまの設定（景品の名前も）のままやり直す
-          this.link.send({ type: 'reset' })
-          return
-        }
-        // 景品の名前は、いまのまま使う
-        const settings: LiveSettings = { ...readCounts(body), ...(now?.prizeNames ? { prizeNames: now.prizeNames } : {}) }
-        this.link.send({ type: 'reset', settings })
+        // 設定を付けなければ、サーバーがいまの景品の数のままやり直す
+        if (!q<HTMLInputElement>(body, '.lh-change input').checked) this.link.send({ type: 'reset' })
+        else this.link.send({ type: 'reset', settings: { prizes: readPrizes(body) } })
       },
     })
   }
 
-  // ---- 当選者の一覧 ---------------------------------------------------------
+  // ---- ビンゴした人の一覧 ---------------------------------------------------
 
   private async loadResults(): Promise<void> {
     // 取っている最中にまた頼まれたら、終わってからもう 1 回だけ取る
@@ -1141,7 +1003,7 @@ class HostConsole {
     const bots = rows.filter((r) => r.bot).length
     this.$('[data-k="resultCount"]').textContent = rows.length ? `${fmt(rows.length)} 人${bots ? `（うち仮想 ${fmt(bots)} 人）` : ''}` : ''
     const msg = this.$('.lh-results-msg')
-    msg.textContent = error || 'まだ当選者はいません'
+    msg.textContent = error || 'まだビンゴした人はいません'
     msg.hidden = this.authLost || (!error && rows.length > 0)
     this.$('.lh-results-auth').hidden = !this.authLost
     this.$('.lh-table').hidden = rows.length === 0
@@ -1150,7 +1012,7 @@ class HostConsole {
     this.$('.lh-table tbody').innerHTML = rows
       .map(
         (r) =>
-          `<tr${r.bot ? ' class="bot"' : ''}><td>${esc(r.name)}${r.bot ? '<i>仮想</i>' : ''}</td><td>${cardNoText(r.cardNo)}</td><td>${esc(r.prize)}</td><td>${r.rarity ? `<b data-r="${r.rarity}">${r.rarity}</b>` : '–'}</td><td>${HOW[r.how] ?? ''}</td></tr>`,
+          `<tr${r.bot ? ' class="bot"' : ''}><td>${fmt(r.rank)}</td><td>${esc(r.name)}${r.bot ? '<i>仮想</i>' : ''}</td><td>${cardNoText(r.cardNo)}</td><td>${fmt(r.drawNo)} 回目 ${esc(r.label)}</td></tr>`,
       )
       .join('')
   }
@@ -1160,14 +1022,14 @@ class HostConsole {
     // 名前は参加者が自由に入れた文字。表計算ソフトが式として読まないように、記号で始まるものには ' を付ける
     const cell = (s: string) => `"${(/^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`
     const lines = [
-      ['名前', 'No.', '景品', 'ランク', 'もらい方', '仮想'],
-      ...this.rows.map((r) => [r.name, cardNoText(r.cardNo), r.prize, r.rarity ?? '', HOW[r.how] ?? '', r.bot ? '仮想' : '']),
+      ['順番', '名前', 'カードの No.', '何回目', '番号', '仮想'],
+      ...this.rows.map((r) => [String(r.rank), r.name, cardNoText(r.cardNo), String(r.drawNo), r.label, r.bot ? '仮想' : '']),
     ]
     // 先頭の BOM は、Excel で文字化けしないため
     const blob = new Blob(['﻿' + lines.map((l) => l.map(cell).join(',')).join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' })
     const a = h('a')
     a.href = URL.createObjectURL(blob)
-    a.download = `bingoo-${this.code}-当選者.csv`
+    a.download = `bingoo-${this.code}-ビンゴした人.csv`
     document.body.append(a)
     a.click()
     a.remove()

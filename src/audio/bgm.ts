@@ -611,7 +611,7 @@ const driveBass = synthV({ bus: 'bass', osc: [['sawtooth', 0]], lvl: 0.32, a: 0.
 const superSaw = synthV({ bus: 'keys', osc: [['sawtooth', -13], ['sawtooth', 13]], lvl: 0.14, a: 0.015, d: 0.6, s: 0.85, r: 0.25, f: 3000, q: 0.4 })
 const tranceArp = synthV({ bus: 'keys', osc: [['sawtooth', -6], ['square', 6]], lvl: 0.08, a: 0.002, d: 0.14, s: 0, r: 0.03, f: 800, fe: 2800, fd: 0.1, q: 2 })
 const anthem = synthV({ bus: 'lead', osc: [['sawtooth', -8], ['square', 8, 1, 0.6]], lvl: 0.15, a: 0.01, d: 0.25, s: 0.8, r: 0.12, f: 2600, fe: 1200, fd: 0.2, q: 0.9, vib: [6, 16, 0.22] })
-// ダブルチャンスと締め
+// 締め（ゲームが終わったあと）
 const softBass = synthV({ bus: 'bass', osc: [['triangle', 0], ['sawtooth', 0, 1, 0.3]], lvl: 0.3, a: 0.03, d: 1.2, s: 0.7, r: 0.45, f: 480 })
 const warmPad = synthV({ bus: 'keys', osc: [['triangle', -6], ['triangle', 6], ['sawtooth', 0, 1, 0.22]], lvl: 0.14, a: 0.7, d: 1.5, s: 0.85, r: 1.4, f: 1200, q: 0.4, sweep: 1.4 })
 const musicBox = malletV({ bus: 'lead', lvl: 0.2, parts: [[1, 1, 1.8], [2, 0.16, 0.6], [3, 0.06, 0.3]] })
@@ -964,7 +964,7 @@ const FINAL: SongDef = {
   },
 }
 
-// ダブルチャンスと締め: D♭ メジャー。ゆっくりの柔らかいパッドとオルゴール。最初の 4 小節は打楽器なし
+// 締め: D♭ メジャー。ゆっくりの柔らかいパッドとオルゴール。最初の 4 小節は打楽器なし
 const COOL_A = [
   'F5:4 Ab5:4 C6:6 Bb5:2',
   'Bb5:8 F5:4 Db5:4',

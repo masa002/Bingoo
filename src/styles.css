@@ -8,7 +8,6 @@
   --green: #22c55e;
   --red: #ef4444;
   --gold: #f5c542;
-  --violet: #b98cff;
   --rainbow: conic-gradient(from 0deg, #ff5a5a, #ffb84d, #fff15a, #5aff8c, #5ad2ff, #a85aff, #ff5a5a);
   /* 虹の描き方は 2 つだけ: 玉は円すい（--rainbow）、面（帯・文字・札）は横のグラデーション（--rainbow-face） */
   --rainbow-face: linear-gradient(90deg, #ff5a5a, #ffb84d, #fff15a, #5aff8c, #5ad2ff, #a85aff);
@@ -223,7 +222,7 @@ input {
 }
 
 /* ---- 大画面（1920×1080）: HUD・結果・会場ビュー・番号の盤 --------------- */
-/* 抽選機・イベント・ダブルチャンスの見た目は fx/ の各部品が持つ */
+/* 抽選機と「この 1 球で」の予告の見た目は fx/ の各部品が持つ */
 
 .stage {
   width: 1920px;
@@ -276,18 +275,6 @@ input {
   font-size: 28px;
   font-weight: 700;
   color: #c9d2ff;
-}
-
-.st-upper b {
-  color: var(--gold);
-}
-
-.st-chal b {
-  color: var(--violet);
-}
-
-.st-chal.off {
-  display: none;
 }
 
 .st-odds {
@@ -386,7 +373,7 @@ input {
   background: color-mix(in srgb, var(--gold) 22%, #0f1738);
 }
 
-/* 当選者の名前は、会場がいちばん沸く情報なので大きく出す。3 人までは 1 列で特大、それより多ければ 2 列 */
+/* ビンゴした人の名前は、会場がいちばん沸く情報なので大きく出す。3 人までは 1 列で特大、それより多ければ 2 列 */
 .st-names {
   list-style: none;
   margin: 12px 0 0;
@@ -414,15 +401,6 @@ input {
   font-size: 36px;
 }
 
-.st-names li small {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 28px;
-  font-weight: 800;
-  color: var(--gold);
-}
-
 .st-names.few {
   grid-template-columns: 1fr;
   gap: 12px;
@@ -439,10 +417,6 @@ input {
   line-height: 1.15;
 }
 
-.st-names.few li small {
-  font-size: 34px;
-}
-
 /* 「あなた」の印は、どの画面でも水色の札 */
 .st-names li.me {
   border-color: var(--you);
@@ -454,15 +428,6 @@ input {
   border-radius: 10px;
   background: var(--you);
   color: var(--you-ink);
-}
-
-.st-names li.chal {
-  border-color: var(--violet);
-  background: linear-gradient(90deg, rgba(185, 140, 255, 0.28), transparent);
-}
-
-.st-names li.chal small {
-  color: var(--violet);
 }
 
 .st-names li.more {
@@ -545,10 +510,6 @@ input {
 
 .st-venue-legend i.g {
   background: var(--gold);
-}
-
-.st-venue-legend i.v {
-  background: var(--violet);
 }
 
 .st-venue-legend i.m {
@@ -713,9 +674,9 @@ input {
 }
 
 /* ---- 参加者のスマホ（390×844）: 枠と固定の表示 --------------------------- */
-/* カード・あおり・景品・ガラポンの見た目は fx/phone の各部品が持つ。番号の玉は fx/phone/ball.css。
-   縦に積む: ステータス（36px）→ 名前（36px）→ リーチの帯（39px）→ カード → 出た番号 → 知らせ → 景品 → 会場のようす（下にそろえる）。
-   カードの位置（y 約 112〜518）は、演出の部品（手元の抽選・モグラ・リーチの札など）が前提にしているので変えない */
+/* カード・あおりの見た目は fx/phone の各部品が持つ。番号の玉は fx/phone/ball.css。
+   縦に積む: ステータス（36px）→ 名前（36px）→ リーチの帯（39px）→ カード → 出た番号 → 知らせ → ビンゴの結果 → 会場のようす（下にそろえる）。
+   カードの位置（y 約 112〜518）は、演出の部品（手元の抽選・リーチの札など）が前提にしているので変えない */
 
 /* 枠は外側の要素で描き、画面の中身はちょうど 390×844 にする（演出の部品はこの大きさを前提にしている） */
 .phone-frame {
@@ -847,12 +808,6 @@ input {
   font-weight: 900;
 }
 
-.ph-wait > small {
-  font-size: 13px;
-  font-weight: 800;
-  opacity: 0.85;
-}
-
 /* 「あと (O)61 (B)5」: 番号の玉を並べる */
 .ph-rest {
   display: flex;
@@ -895,45 +850,9 @@ input {
   font-size: 15px;
 }
 
-/* 上位チャレンジの帯は、金のチャレンジカードと同じ金の系統にする */
-.ph-wait.chal {
-  background: #2f2608;
-  box-shadow: inset 0 0 0 1px #b8901f;
-  color: #ffe9a8;
-}
-
-.ph-wait.chal.on {
-  background: linear-gradient(90deg, #f5c542, #ffb84d);
-  box-shadow: none;
-  color: #1a1400;
-}
-
 .ph-cardhost {
   position: relative;
   margin-top: 0;
-}
-
-/* 上位チャレンジ中は、上がった本カードの代わりに 3×3 のカードを同じ場所へ大きく置く */
-.ph-cardhost.challenge > .fxc[data-size='5'] {
-  display: none;
-}
-
-.ph-cardhost > .fxc[data-size='3'] {
-  --fxc-w: 300px;
-}
-
-/* 上位チャレンジ中は、条件をカードの下に出したままにする */
-.ph-rule {
-  margin: 8px 16px 0;
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1.5;
-  color: #ffe9a8;
-  text-align: center;
-}
-
-.ph-rule:empty {
-  display: none;
 }
 
 /* ---- 出た番号（いま出た番号を大きく、これまでの番号を小さく並べる） ---- */
@@ -1032,7 +951,7 @@ input {
   box-shadow: inset 0 0 0 1px rgba(255, 134, 173, 0.6);
 }
 
-/* ---- 知らせ・景品 ---- */
+/* ---- 知らせ・ビンゴの結果 ---- */
 
 /* 見逃すと困る知らせ（画面に残す） */
 .ph-note {
@@ -1051,73 +970,53 @@ input {
   display: block;
 }
 
-/* 受け取った景品（会場で引き換えるときに見せられるよう、出したままにする） */
-.ph-prize {
+/* ビンゴの結果（順番とカードの No.）。景品は会場で渡すので、そのときに見せられるよう、出したままにする */
+.ph-result {
   display: none;
   margin: 8px 14px 0;
-  padding: 8px 14px 10px;
+  padding: 6px 14px 8px;
   border: 1.5px solid #b8901f;
   border-radius: 14px;
   background: linear-gradient(180deg, #2f2608, #1c1705);
 }
 
-.ph-prize.on {
+.ph-result.on {
   display: block;
 }
 
-.ph-prize small {
-  display: flex;
-  justify-content: space-between;
-  font-size: 13px;
-  font-weight: 700;
+.ph-result > b {
+  display: block;
+  font-size: 19px;
+  font-weight: 900;
+  line-height: 24px;
+}
+
+/* 「（同時に 2 人）」 */
+.ph-result > b small {
+  margin-left: 2px;
+  font-size: 14px;
+  font-weight: 800;
   color: #ffe9a8;
 }
 
-.ph-prize small em {
-  font-style: normal;
-  font-weight: 800;
-  color: #d9c58f;
+.ph-result > small {
+  display: block;
+  margin-top: 1px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 18px;
+  color: #ffe9a8;
 }
 
-.ph-prize div {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 4px;
-}
-
-.ph-prize b {
-  font-size: 21px;
+/* カードの No.（景品を渡す人が、主催の一覧と見比べる） */
+.ph-result > span {
+  display: block;
+  margin-top: 1px;
+  font-size: 15px;
   font-weight: 900;
-  line-height: 1.25;
-}
-
-.ph-prize i {
-  flex: none;
-  display: grid;
-  place-items: center;
-  min-width: 44px;
-  height: 34px;
-  padding: 0 6px;
-  border-radius: 8px;
-  background: #c0c6d6;
-  color: #10152e;
-  font-style: normal;
-  font-size: 17px;
-  font-weight: 900;
-  line-height: 1.1;
-}
-
-.ph-prize i[data-r='R'] {
-  background: #2dd4bf;
-}
-
-.ph-prize i[data-r='SR'] {
-  background: #f5c542;
-}
-
-.ph-prize i[data-r='UR'] {
-  background: var(--rainbow-face);
+  line-height: 19px;
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---- 会場のようす（いちばん下。大画面が見えない人のため。控えめに） ---- */
@@ -1228,29 +1127,13 @@ input {
 }
 
 /* 人の名前は、途中で折り返さない（「き／つね191」のように割れると読めない） */
-.ph-news :is(.ph-who-n, .ph-me, .ph-nb) {
+.ph-news :is(.ph-who-n, .ph-me) {
   white-space: nowrap;
-}
-
-.ph-news .ok {
-  margin-right: 2px;
-  color: #22c55e;
-}
-
-.ph-news .ng {
-  margin-right: 2px;
-  color: #94a3b8;
 }
 
 .ph-sep {
   margin: 0 1px;
   opacity: 0.55;
-}
-
-/* 名前（と景品の札）は途中で折り返さない */
-.ph-who-n,
-.ph-nb {
-  white-space: nowrap;
 }
 
 .ph-names small {
@@ -1269,45 +1152,7 @@ input {
   background: var(--you);
 }
 
-/* 景品のレア度（景品の札と同じ色。C 銀、R 青緑、SR 金、UR 虹） */
-.ph-r {
-  margin-left: 4px;
-  padding: 0 5px;
-  border-radius: 5px;
-  font-size: 13px;
-  font-weight: 900;
-  color: #10152e;
-  background: #c0c6d6;
-}
-
-.ph-r:not([data-r]) {
-  color: #aab3d9;
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.ph-r[data-r='R'] {
-  background: #2dd4bf;
-}
-
-.ph-r[data-r='SR'] {
-  background: #f5c542;
-}
-
-.ph-r[data-r='UR'] {
-  background: var(--rainbow-face);
-}
-
-.ph-news-sub {
-  display: block;
-  font-style: normal;
-}
-
-/* 名前の行の下に、もう 1 行（特賞の人など）を出すときは 3 行まで */
-.ph-news.tall {
-  -webkit-line-clamp: 3;
-}
-
-/* 知らせと景品が両方出ていて、下が足りないとき（ゲームの終わりごろ）: 出た番号の欄を詰め、これまでの番号を 1 行にする。
+/* 知らせとビンゴの結果が両方出ていて、下が足りないとき（ゲームの終わりごろ）: 出た番号の欄を詰め、これまでの番号を 1 行にする。
    出来事が出ているときは、会場の数字の行を省く（出来事のほうを残す）。
    tight・tight-news は ui/phone.ts が付ける（古い iPhone（iOS 15.3 まで）では :has() が効かないので、クラスで切りかえる） */
 .phone.tight .ph-drawn {
@@ -1515,7 +1360,6 @@ input {
 .dp-tiers button,
 .dp-me button,
 .dp-ff button,
-.dp-ev button,
 .dp-new {
   padding: 5px 9px;
   border-radius: 8px;
@@ -1687,8 +1531,7 @@ button:disabled {
 
 .dp-tiers,
 .dp-me,
-.dp-ff,
-.dp-ev {
+.dp-ff {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;

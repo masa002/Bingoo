@@ -1,5 +1,5 @@
 import { Server, type Connection, type ConnectionContext, type WSMessage } from 'partyserver'
-import { CREW_SHARD, KEEPALIVE, QUEST_MAX_SCORE, RESUME_MS, RING_SIZE, frameText, shardOf, type Control, type Delivery, type Role } from '../src/net/wire'
+import { CREW_SHARD, KEEPALIVE, RESUME_MS, RING_SIZE, frameText, shardOf, type Control, type Delivery, type Role } from '../src/net/wire'
 import { checkHostToken, checkPlayerToken, readText, tokenKey, type AppEnv } from './auth'
 import type { CmdItem, GameDO } from './game'
 
@@ -38,15 +38,14 @@ type Bye = Extract<Control, { t: 'bye' }>['reason']
 
 const BATCH_MS = 50 // 「いまの状態」の頼みと、端末からの操作を、この時間だけためてまとめる
 const PRESENCE_MS = 2000
-const PROGRESS_MS = 500
 const SSE_BEAT_MS = 15000
 const SSE_BACKLOG = 400 // SSE の端末が受け取りきれずに、これだけたまったら切る
 const CMD_QUEUE = 5000
-const UP_MAX = { player: 512, stage: 512, host: 512 * 1024 } // 端末から届く 1 通の長さの上限（文字）
+const UP_MAX = { player: 512, stage: 512, host: 4096 } // 端末から届く 1 通の長さの上限（文字）
 const UP_BYTES = 3 // sse・poll の POST は、読む前にバイト数で断る（日本語は 1 文字 3 バイト）
 // 1 本の接続（参加者は 1 人ごと）から受け取る数の上限（時計合わせの ping と、操作を合わせて数える）。
-// ふつうのスマホは、つないだ直後の時計合わせで 1 秒に 5 通、そのあとは 2 分ごとに 3 通と、
-// モグラ撃退の途中の数が 2 秒おき、ほかの操作は 1 回の会で数十回だけ。主催も、ボタンを押した分だけ。
+// ふつうのスマホは、つないだ直後の時計合わせで 1 秒に 5 通、そのあとは 2 分ごとに 3 通だけ（参加者の操作はない）。
+// 主催も、ボタンを押した分だけ。
 // その何倍もとっておく: 続けて 40 通まで、ならして 1 秒に 4 通まで（10 秒静かにしていれば、40 通に戻る）。
 // 超えた分は捨てる。超えたまま 200 通送ってきたら、明らかな連打なので、その接続を切る
 const RATE = { burst: 40, perSec: 4, kick: 200 }
@@ -101,9 +100,6 @@ export class RoomDO extends Server<AppEnv> {
   private cmdTimer: ReturnType<typeof setTimeout> | null = null
   // 受け取れる数の残り。参加者は人ごと（つなぎ直しても同じ）、大画面・主催は接続ごと。眠ると消える（満タンから始め直すだけ）
   private readonly buckets = new Map<string, Bucket>()
-
-  private readonly quest = new Map<number, number>() // 人 → 叩いている途中の数
-  private questTimer: ReturnType<typeof setTimeout> | null = null
 
   private presTimer: ReturnType<typeof setTimeout> | null = null
   private presAt = 0
@@ -384,9 +380,6 @@ export class RoomDO extends Server<AppEnv> {
       this.ring.push(d)
       if (this.ring.length > RING_SIZE) this.floor = this.ring.shift()!.s
       this.lastSeq = d.s
-      // クエストの次の配信が来たら、叩いている途中の数は消す
-      const type = d.b ? /^\{"type":"(\w+)"/.exec(d.b)?.[1] : undefined
-      if (type === 'questStart' || type === 'questResult' || type === 'snapshot') this.quest.clear()
       this.fan(d)
     }
     this.presSent = this.peers.size
@@ -402,7 +395,6 @@ export class RoomDO extends Server<AppEnv> {
     this.lastSeq = null
     this.floor = null
     this.cmdQ = []
-    this.quest.clear()
     this.keyWait = null
     await this.ctx.storage.deleteAll()
   }
@@ -516,12 +508,6 @@ export class RoomDO extends Server<AppEnv> {
   // 主催の操作は主催の接続からだけ、参加者の操作は参加者の接続からだけ: i が null のものだけが主催の操作として扱われる
   private accept(role: Role, idx: number, cmd: unknown): void {
     if (role === 'stage' || !cmd || typeof cmd !== 'object') return
-    if (role === 'player') {
-      const c = cmd as { type?: unknown; score?: unknown }
-      // 叩いている途中の数は Game に渡さず、ここで合計して 0.5 秒に 1 回だけ送る（1 万人が 2 秒おきに送ってくる）
-      if (c.type === 'questProgress' || c.type === 'questScore') this.noteScore(idx, c.score)
-      if (c.type === 'questProgress') return
-    }
     if (this.cmdQ.length >= CMD_QUEUE) return
     this.cmdQ.push({ i: role === 'host' ? null : idx, c: cmd })
     this.cmdTimer ??= setTimeout(() => void this.flushCmds(), BATCH_MS)
@@ -538,19 +524,6 @@ export class RoomDO extends Server<AppEnv> {
       // 通り道の一時的な失敗（Game が入れ替わった直後など）だけ、もう 1 回ためす
       if ((err as { retryable?: boolean })?.retryable) await this.game().commands(items).catch(() => {})
     }
-  }
-
-  private noteScore(idx: number, score: unknown): void {
-    if (typeof score !== 'number' || !Number.isFinite(score)) return
-    this.quest.set(idx, Math.max(0, Math.min(QUEST_MAX_SCORE, Math.round(score))))
-    this.questTimer ??= setTimeout(() => {
-      this.questTimer = null
-      let total = 0
-      for (const n of this.quest.values()) total += n
-      this.game()
-        .progress(this.shard, total)
-        .catch(() => {})
-    }, PROGRESS_MS)
   }
 
   // ---- HTTP（WebSocket が通らない端末の代わり） -----------------------------

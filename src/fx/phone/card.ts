@@ -1,31 +1,29 @@
 import './card.css'
 import { sfx } from '../../audio'
-import { GOLD, RAINBOW } from '../theme'
-import { Timeline, el, escapeHtml, prefersReducedMotion } from '../runtime'
+import { GOLD } from '../theme'
+import { Timeline, el, prefersReducedMotion } from '../runtime'
 
-// スマホのビンゴカード（5×5 の本カードと、上位チャレンジの 3×3 カード）。
-// 状態は setMarks でそのまま描き、変化の瞬間は stamp / wildOpen / moleFill などの演出で見せる。
-// マスの位置は「行×size＋列」。中央は FREE（cells の値は 0）。
+// スマホのビンゴカード（5×5）。
+// 状態は setMarks でそのまま描き、変化の瞬間は stamp / celebrateLine などの演出で見せる。
+// マスの位置は「行×5＋列」。中央は FREE（cells の値は 0）。
 //
-//   const card = new CardView(slot, { size: 5 })   // 横幅いっぱい（最大 362px で中央寄せ。390px の画面なら左右 14px）
+//   const card = new CardView(slot)   // 横幅いっぱい（最大 362px で中央寄せ。390px の画面なら左右 14px）
 //   card.setCells(cells)
 //   card.setMarks(mask, { waiting: [7] })
 //   await card.deal()
 //   await card.stamp(7)
 //
 // 演出の途中のマスは setMarks で上書きせず、演出が終わったときに最新の状態で描き直す。
-// 下の小さな部品（play / settle / shake / sparkBurst / ring / boxIn / MOLE_SVG）は、スマホのほかの演出（aori.ts・spin.ts・quest.ts）でも使う
+// 下の小さな部品（play / settle / shake / sparkBurst / ring / boxIn）は、スマホのほかの演出（aori.ts・spin.ts）でも使う
 
 export interface CardMarks {
   waiting?: readonly number[] // リーチで、あと 1 つのマス
   line?: readonly number[] // そろったラインのマス
-  filled?: readonly number[] // モグラに埋められたマス（番号は出ているのに閉じている）
-  wild?: readonly number[] // 全員確定（虹玉）で開いたマス
 }
 
 const LETTERS = ['B', 'I', 'N', 'G', 'O'] as const
 const INK = ['#ff4f8b', '#e3206e', '#ff86ad'] as const
-const SOIL = ['#6e4a2a', '#4a2f19', '#93693f', '#2f1d0e'] as const
+const SIZE = 5
 
 // 裏から表へめくる（1 枚ずつ遠近を付ける）
 const FLIP: Keyframe[] = [
@@ -157,62 +155,36 @@ export function boxIn(node: Element, ref: HTMLElement): { x: number; y: number; 
   return { x: (r.left - b.left) / k, y: (r.top - b.top) / k, w: r.width / k, h: r.height / k }
 }
 
-// モグラ（ヘルメットをかぶったいたずら者）。viewBox は 100×90
-export const MOLE_SVG = `<svg viewBox="0 0 100 90" aria-hidden="true">
-  <path d="M14 92 C14 38 30 18 50 18 C70 18 86 38 86 92 Z" fill="#6b4a2f"/>
-  <path d="M24 30 C26 6 74 6 76 30 Z" fill="#f5c542"/>
-  <rect x="19" y="27" width="62" height="5" rx="2.5" fill="#d9a520"/>
-  <circle cx="50" cy="15" r="5" fill="#fff4cc" stroke="#d9a520" stroke-width="2"/>
-  <path d="M33 37 L42 39.5 M67 37 L58 39.5" stroke="#2a1a0c" stroke-width="2.4" stroke-linecap="round"/>
-  <circle cx="38" cy="45" r="3.6" fill="#140c06"/><circle cx="62" cy="45" r="3.6" fill="#140c06"/>
-  <circle cx="39.2" cy="43.8" r="1.2" fill="#fff"/><circle cx="63.2" cy="43.8" r="1.2" fill="#fff"/>
-  <ellipse cx="50" cy="61" rx="17" ry="12" fill="#c99a6e"/>
-  <ellipse cx="50" cy="54" rx="7" ry="5" fill="#ff8fab"/>
-  <ellipse cx="30" cy="57" rx="5" ry="3.5" fill="#ff8fab" opacity=".5"/><ellipse cx="70" cy="57" rx="5" ry="3.5" fill="#ff8fab" opacity=".5"/>
-  <path d="M43 63 Q50 70 57 63" stroke="#5a3a20" stroke-width="2" fill="none" stroke-linecap="round"/>
-  <ellipse cx="22" cy="80" rx="13" ry="9" fill="#e9b48f"/><ellipse cx="78" cy="80" rx="13" ry="9" fill="#e9b48f"/>
-  <path d="M14 76v6M19 74v7M24 74v7M76 74v7M81 74v7M86 76v6" stroke="#fff4e6" stroke-width="2" stroke-linecap="round"/>
-</svg>`
-
-// size×size のカードのライン（横・縦・斜め）
-function linesOf(n: number): number[][] {
-  const r = [...Array(n).keys()]
+// カードのライン（横・縦・斜め）
+const LINES: readonly (readonly number[])[] = (() => {
+  const r = [...Array(SIZE).keys()]
   return [
-    ...r.map((row) => r.map((c) => row * n + c)),
-    ...r.map((c) => r.map((row) => row * n + c)),
-    r.map((i) => i * n + i),
-    r.map((i) => i * n + (n - 1 - i)),
+    ...r.map((row) => r.map((c) => row * SIZE + c)),
+    ...r.map((c) => r.map((row) => row * SIZE + c)),
+    r.map((i) => i * SIZE + i),
+    r.map((i) => i * SIZE + (SIZE - 1 - i)),
   ]
-}
+})()
 
 // ---- カード ------------------------------------------------------------------
 
 export class CardView {
   readonly el: HTMLElement
   private readonly tl: Timeline
-  private readonly size: 5 | 3
-  private readonly title: string
   private readonly head: HTMLElement
   private readonly grid: HTMLElement
   private readonly fx: HTMLElement
   private cells: number[] = []
   private nodes: HTMLElement[] = []
   private mask = 0
-  private marks = { waiting: new Set<number>(), line: new Set<number>(), filled: new Set<number>(), wild: new Set<number>() }
+  private marks = { waiting: new Set<number>(), line: new Set<number>() }
   private readonly busy = new Set<number>() // 演出の途中のマス（setMarks で上書きしない）
 
-  // title は 3×3 の見出し（既定は CHALLENGE）
-  constructor(host: HTMLElement, o: { size: 5 | 3; speed?: number; title?: string }) {
-    this.size = o.size
-    this.title = o.title ?? 'CHALLENGE'
+  constructor(host: HTMLElement, o: { speed?: number } = {}) {
     this.el = el('div', 'fxc')
-    this.el.dataset.size = String(o.size)
-    const head =
-      o.size === 5
-        ? `<div class="fxc-head">${LETTERS.map((l) => `<span>${l}</span>`).join('')}</div>`
-        : `<div class="fxc-title"><i>✦</i><b>${escapeHtml(this.title)}</b><i>✦</i></div>`
+    const head = `<div class="fxc-head">${LETTERS.map((l) => `<span>${l}</span>`).join('')}</div>`
     this.el.innerHTML = `<div class="fxc-body">${head}<div class="fxc-grid"></div></div><div class="fxc-fx"></div>`
-    this.head = this.el.querySelector<HTMLElement>('.fxc-head, .fxc-title')!
+    this.head = this.el.querySelector<HTMLElement>('.fxc-head')!
     this.grid = this.el.querySelector<HTMLElement>('.fxc-grid')!
     this.fx = this.el.querySelector<HTMLElement>('.fxc-fx')!
     host.append(this.el)
@@ -225,24 +197,20 @@ export class CardView {
     this.applySpeed()
   }
 
-  // くり返す演出も速度に合わせて縮めるが、脈動は 1 秒に約 1 回まで、虹の色回りは 10 秒に 1 周までに抑える
+  // くり返す演出も速度に合わせて縮めるが、脈動は 1 秒に約 1 回までに抑える
   private applySpeed(): void {
-    const s = this.tl.speed
-    this.el.style.setProperty('--fxc-wait-ms', `${Math.round(Math.max(900, 1800 / s))}ms`)
-    this.el.style.setProperty('--fxc-hue-ms', `${Math.round(Math.max(10000, 12000 / s))}ms`)
-    this.el.style.setProperty('--fxc-gold-ms', `${Math.round(Math.max(3000, 6000 / s))}ms`)
+    this.el.style.setProperty('--fxc-wait-ms', `${Math.round(Math.max(900, 1800 / this.tl.speed))}ms`)
   }
 
   setCells(cells: readonly number[]): void {
-    const n = this.size * this.size
-    this.cells = Array.from({ length: n }, (_, i) => cells[i] ?? 0)
+    this.cells = Array.from({ length: SIZE * SIZE }, (_, i) => cells[i] ?? 0)
     this.busy.clear()
     this.nodes = this.cells.map((num, i) => {
       const free = num === 0
       const node = el(
         'div',
         free ? 'fxc-cell is-free' : 'fxc-cell',
-        `<div class="fxc-face"><i class="fxc-ink"></i><i class="fxc-soil"></i><b class="fxc-num">${free ? 'FREE' : num}</b><i class="fxc-frame"></i></div><div class="fxc-back"></div>`,
+        `<div class="fxc-face"><i class="fxc-ink"></i><b class="fxc-num">${free ? 'FREE' : num}</b><i class="fxc-frame"></i></div><div class="fxc-back"></div>`,
       )
       node.dataset.i = String(i)
       return node
@@ -256,8 +224,6 @@ export class CardView {
     this.marks = {
       waiting: new Set(marks.waiting ?? []),
       line: new Set(marks.line ?? []),
-      filled: new Set(marks.filled ?? []),
-      wild: new Set(marks.wild ?? []),
     }
     this.render()
   }
@@ -270,14 +236,9 @@ export class CardView {
   private apply(i: number): void {
     const node = this.nodes[i]
     if (!node || this.busy.has(i)) return
-    const free = this.cells[i] === 0
-    const wild = !free && this.marks.wild.has(i)
-    const filled = !free && !wild && this.marks.filled.has(i)
-    const on = free || wild || (!filled && (this.mask & (1 << i)) !== 0)
+    const on = this.cells[i] === 0 || (this.mask & (1 << i)) !== 0
     const c = node.classList
     c.toggle('is-on', on)
-    c.toggle('is-wild', wild)
-    c.toggle('is-filled', filled)
     c.toggle('is-wait', !on && this.marks.waiting.has(i))
     c.toggle('is-line', on && this.marks.line.has(i))
   }
@@ -312,7 +273,6 @@ export class CardView {
     if (!node) return
     const tl = this.tl
     this.mask |= 1 << cell
-    this.marks.filled.delete(cell)
     this.marks.waiting.delete(cell)
     const ink = this.part(cell, '.fxc-ink')
     if (prefersReducedMotion()) {
@@ -322,7 +282,7 @@ export class CardView {
       return
     }
     this.lock(cell)
-    node.classList.remove('is-wait', 'is-filled', 'is-wild', 'is-line')
+    node.classList.remove('is-wait', 'is-line')
     node.classList.add('is-on', 'is-stamping')
     const { x, y, w } = this.center(cell)
     const d = w * 0.92
@@ -379,214 +339,6 @@ export class CardView {
     this.unlock(cell)
   }
 
-  // ---- 虹玉で開く: 虹の光の柱が降りて、虹玉が落ちてきて穴が開く ---------------
-
-  async wildOpen(cell: number): Promise<void> {
-    const node = this.nodes[cell]
-    if (!node) return
-    const tl = this.tl
-    this.mask |= 1 << cell
-    this.marks.wild.add(cell)
-    this.marks.filled.delete(cell)
-    this.marks.waiting.delete(cell)
-    const ink = this.part(cell, '.fxc-ink')
-    if (prefersReducedMotion()) {
-      sfx.wildOpen()
-      this.apply(cell)
-      await play(ink, [{ opacity: 0 }, { opacity: 1 }], 300, tl)
-      return
-    }
-    this.lock(cell)
-    node.classList.remove('is-on', 'is-wild', 'is-filled', 'is-wait', 'is-line')
-    const { x, y, w } = this.center(cell)
-    const top = -90 // カードの上から降りてくる
-    const bw = w * 0.86
-    const beam = el('i', 'fxc-beam')
-    beam.style.cssText = `left:${x - bw / 2}px;top:${top}px;width:${bw}px;height:${y - top}px`
-    this.fx.append(beam)
-    void play(beam, [{ transform: 'scaleY(0)', opacity: 0 }, { transform: 'scaleY(1)', opacity: 1 }], 280, tl, {
-      easing: 'cubic-bezier(.5,0,.8,.6)',
-      fill: 'forwards',
-    })
-    const od = Math.max(20, w * 0.42)
-    const orb = el('i', 'fxc-orb')
-    orb.style.cssText = `left:${x - od / 2}px;top:${top - od / 2}px;width:${od}px;height:${od}px`
-    this.fx.append(orb)
-    void play(
-      orb,
-      [
-        { transform: 'translateY(0px) scale(0.5)', opacity: 0 },
-        { transform: `translateY(${(y - top) * 0.15}px) scale(1)`, opacity: 1, offset: 0.25 },
-        { transform: `translateY(${y - top}px) scale(0.85)`, opacity: 1 },
-      ],
-      460,
-      tl,
-      { delay: 100, easing: 'cubic-bezier(.6,0,.9,.5)', fill: 'forwards' },
-    )
-    await tl.wait(560)
-    orb.remove()
-    if (tl.cancelled) return
-    // 着地: 虹の穴が回りながら開く
-    sfx.wildOpen()
-    node.classList.add('is-on', 'is-wild')
-    void play(
-      ink,
-      [
-        { transform: 'scale(0) rotate(-120deg)', opacity: 0 },
-        { transform: 'scale(1.25) rotate(12deg)', opacity: 1, offset: 0.55 },
-        { transform: 'scale(1) rotate(0deg)', opacity: 1 },
-      ],
-      480,
-      tl,
-      { easing: 'cubic-bezier(.2,.8,.3,1)' },
-    )
-    void play(node, [{ transform: 'scale(1)' }, { transform: 'scale(1.16)', offset: 0.35 }, { transform: 'scale(1)' }], 420, tl)
-    ring(this.fx, x, y, w * 1.05, '#ffffff', tl, 560)
-    sparkBurst(this.fx, x, y, tl, { count: 12, colors: RAINBOW, dist: w * 0.95, size: 8, ms: 700, shape: 'star' })
-    shake(this.el, tl, 3, 200)
-    void play(beam, [{ opacity: 1 }, { opacity: 0 }], 520, tl, { fill: 'forwards' }).then(() => beam.remove())
-    await tl.wait(600)
-    this.unlock(cell)
-  }
-
-  // ---- モグラが穴を埋める: 下から顔を出し、土を投げ込んで、ぺたぺたして引っ込む ----
-
-  async moleFill(cell: number): Promise<void> {
-    const node = this.nodes[cell]
-    if (!node) return
-    const tl = this.tl
-    this.mask &= ~(1 << cell)
-    this.marks.filled.add(cell)
-    this.marks.wild.delete(cell)
-    this.marks.line.delete(cell)
-    const soil = this.part(cell, '.fxc-soil')
-    const ink = this.part(cell, '.fxc-ink')
-    if (prefersReducedMotion()) {
-      sfx.moleFill()
-      this.apply(cell)
-      await play(soil, [{ opacity: 0 }, { opacity: 1 }], 300, tl)
-      return
-    }
-    this.lock(cell)
-    node.classList.remove('is-wait', 'is-line', 'is-filled', 'is-wild')
-    node.classList.add('is-on')
-    const face = this.part(cell, '.fxc-face')
-    const pit = el('i', 'fxc-pit')
-    const burrow = el('div', 'fxc-burrow', `<div class="fxc-mole">${MOLE_SVG}</div>`)
-    face.append(pit, burrow)
-    const mole = burrow.firstElementChild as HTMLElement
-    const { x, y, w } = this.center(cell)
-
-    // 1. 地面がもこもこして、穴があく
-    void play(
-      node,
-      [
-        { transform: 'scale(1)' },
-        { transform: 'scale(1.03, 0.97)', offset: 0.25 },
-        { transform: 'scale(0.98, 1.02)', offset: 0.5 },
-        { transform: 'scale(1.02, 0.98)', offset: 0.75 },
-        { transform: 'scale(1)' },
-      ],
-      300,
-      tl,
-    )
-    void play(pit, [{ transform: 'scale(0)', opacity: 0 }, { transform: 'scale(1)', opacity: 1 }], 220, tl, { fill: 'forwards' })
-    sparkBurst(this.fx, x, y + w * 0.3, tl, { count: 6, colors: SOIL, dist: w * 0.4, size: 5, ms: 420, shape: 'dot', up: 0.8 })
-    await tl.wait(220)
-
-    // 2. モグラが顔を出す
-    void play(
-      mole,
-      [
-        { transform: 'translateY(105%)', easing: 'cubic-bezier(.2,.9,.3,1.2)' },
-        { transform: 'translateY(4%)', offset: 0.7 },
-        { transform: 'translateY(10%)' },
-      ],
-      320,
-      tl,
-      { fill: 'forwards' },
-    )
-    await tl.wait(380)
-
-    // 3. きょろきょろ
-    void play(
-      mole.firstElementChild!,
-      [{ transform: 'rotate(0deg)' }, { transform: 'rotate(-12deg)', offset: 0.3 }, { transform: 'rotate(10deg)', offset: 0.7 }, { transform: 'rotate(0deg)' }],
-      400,
-      tl,
-    )
-    await tl.wait(420)
-
-    // 4. 土を投げ込む
-    for (let k = 0; k < 7; k++) {
-      const c = el('i', 'fxc-clod')
-      const s = w * (0.1 + Math.random() * 0.08)
-      c.style.cssText = `left:${x - s / 2}px;top:${y + w * 0.1 - s / 2}px;width:${s}px;height:${s}px;background:${SOIL[k % SOIL.length]}`
-      this.fx.append(c)
-      const tx = (Math.random() - 0.5) * w * 0.7
-      const ty = (Math.random() - 0.5) * w * 0.5
-      void play(
-        c,
-        [
-          { transform: 'translate(0px, 0px) scale(0.6)', opacity: 1 },
-          { transform: `translate(${tx * 0.5}px, ${-w * 0.55}px) scale(1.1)`, opacity: 1, offset: 0.45 },
-          { transform: `translate(${tx}px, ${ty}px) scale(1)`, opacity: 1 },
-        ],
-        300 + k * 18,
-        tl,
-        { delay: k * 26, easing: 'cubic-bezier(.3,.1,.6,1)' },
-      ).then(() => c.remove())
-    }
-    await tl.wait(260)
-    if (tl.cancelled) return
-    sfx.moleFill()
-    node.classList.remove('is-on')
-    node.classList.add('is-filled')
-    void play(soil, [{ clipPath: 'inset(100% 0 0 0)' }, { clipPath: 'inset(0% 0 0 0)' }], 260, tl, { easing: 'cubic-bezier(.3,.7,.4,1)' })
-    void play(ink, [{ opacity: 1 }, { opacity: 0 }], 260, tl)
-    const z = el('i', 'fxc-onoma', 'ザッ')
-    z.style.cssText = `left:${x + w * 0.32}px;top:${y - w * 0.5}px`
-    this.fx.append(z)
-    void play(
-      z,
-      [
-        { transform: 'translate(-50%, -50%) scale(0.4) rotate(-10deg)', opacity: 0 },
-        { transform: 'translate(-50%, -50%) scale(1.1) rotate(-10deg)', opacity: 1, offset: 0.3 },
-        { transform: 'translate(-50%, -70%) scale(1) rotate(-10deg)', opacity: 0 },
-      ],
-      620,
-      tl,
-    ).then(() => z.remove())
-
-    // 5. ぺたぺた（押し固める）
-    void play(
-      mole,
-      [
-        { transform: 'translateY(10%)' },
-        { transform: 'translateY(18%) scale(1.06, 0.92)', offset: 0.25 },
-        { transform: 'translateY(10%)', offset: 0.5 },
-        { transform: 'translateY(18%) scale(1.06, 0.92)', offset: 0.75 },
-        { transform: 'translateY(10%)' },
-      ],
-      400,
-      tl,
-      { fill: 'forwards' },
-    )
-    await tl.wait(440)
-
-    // 6. 引っ込む
-    void play(mole, [{ transform: 'translateY(10%)' }, { transform: 'translateY(0%)', offset: 0.25 }, { transform: 'translateY(105%)' }], 320, tl, {
-      easing: 'ease-in',
-      fill: 'forwards',
-    })
-    void play(pit, [{ transform: 'scale(1)', opacity: 1 }, { transform: 'scale(0)', opacity: 0 }], 260, tl, { delay: 200, fill: 'forwards' })
-    await tl.wait(480)
-    pit.remove()
-    burrow.remove()
-    void play(node, [{ transform: 'scale(1)' }, { transform: 'scale(1.06, 0.94)', offset: 0.4 }, { transform: 'scale(1)' }], 260, tl)
-    this.unlock(cell)
-  }
-
   // ---- そろったラインに光が走る ---------------------------------------------
 
   async celebrateLine(cells: readonly number[]): Promise<void> {
@@ -605,7 +357,7 @@ export class CardView {
       this.nodes[i].classList.remove('is-line')
     }
     // 渡されたマスに含まれるラインごとに走らせる（ラインにならないときは番号順に）
-    const full = linesOf(this.size).filter((line) => line.every((i) => set.has(i)))
+    const full = LINES.filter((line) => line.every((i) => set.has(i)))
     const runs = full.length ? full : [[...set].sort((a, b) => a - b)]
     const RUN = 460
     const GAP = 280
@@ -689,11 +441,9 @@ export class CardView {
   async deal(): Promise<void> {
     const tl = this.tl
     if (prefersReducedMotion()) {
-      if (this.size === 3) sfx.challengeDeal()
       await play(this.el, [{ opacity: 0 }, { opacity: 1 }], 300, tl)
       return
     }
-    if (this.size === 3) return this.dealChallenge()
     this.el.classList.add('is-dealing')
     void play(
       this.el,
@@ -722,138 +472,38 @@ export class CardView {
     // 左上から右下へ、斜めの波でめくる
     let last = 0
     this.nodes.forEach((node, i) => {
-      const delay = 260 + (Math.floor(i / this.size) + (i % this.size)) * 48
+      const delay = 260 + (Math.floor(i / SIZE) + (i % SIZE)) * 48
       last = Math.max(last, delay)
       void play(node, FLIP, 320, tl, { delay, fill: 'backwards', easing: 'cubic-bezier(.3,.5,.3,1)' })
     })
     await tl.wait(last + 360)
     this.el.classList.remove('is-dealing')
     if (tl.cancelled) return
-    this.freePop(false)
+    this.freePop()
     await tl.wait(140)
     this.gloss(620)
     await tl.wait(560)
   }
 
-  // 3×3 のチャレンジカード: 金のカードが回りながら飛んできて、表紙が外れ、マスが渦の順にめくれる
-  private async dealChallenge(): Promise<void> {
-    const tl = this.tl
-    sfx.challengeDeal()
-    this.el.classList.add('is-dealing')
-    const cover = el(
-      'div',
-      'fxc-cover',
-      `<div><em>✦</em><b>${escapeHtml(this.title)}</b><small>上位チャレンジ</small></div><i class="fxc-cover-sheen"></i>`,
-    )
-    this.el.append(cover)
-    // 裏向きのマスは、めくる順番が来るまで裏のまま待つ（fill: backwards）
-    const ORDER = [0, 1, 2, 5, 8, 7, 6, 3]
-    const FLIP0 = 1450
-    const STEP = 120
-    ORDER.forEach((i, k) => {
-      const node = this.nodes[i]
-      if (!node) return
-      void play(node, FLIP, 360, tl, { delay: FLIP0 + k * STEP, fill: 'backwards', easing: 'cubic-bezier(.3,.5,.3,1)' })
-      tl.at(FLIP0 + k * STEP + 200, () => {
-        sfx.tick()
-        const { x, y, w } = this.center(i)
-        sparkBurst(this.fx, x, y, tl, { count: 5, colors: GOLD, dist: w * 0.6, size: 6, ms: 480 })
-      })
-    })
-    const mid = this.cells.indexOf(0)
-    const MID_AT = FLIP0 + ORDER.length * STEP + 160
-    if (this.nodes[mid]) void play(this.nodes[mid], FLIP, 420, tl, { delay: MID_AT, fill: 'backwards', easing: 'cubic-bezier(.3,.5,.3,1)' })
-
-    // 1. 飛んでくる
-    void play(
-      this.el,
-      [
-        { opacity: 0, transform: 'translateY(60px) scale(0.55) rotate(-14deg)' },
-        { opacity: 1, transform: 'translateY(-8px) scale(1.05) rotate(2deg)', offset: 0.72 },
-        { opacity: 1, transform: 'none' },
-      ],
-      560,
-      tl,
-      { easing: 'cubic-bezier(.2,.8,.3,1)' },
-    )
-    await tl.wait(560)
-    if (tl.cancelled) return
-    // 2. 着地: 金なので少し揺らし、四隅から火花、縁が光る
-    shake(this.el, tl, 5, 240)
-    const W = this.el.offsetWidth
-    const H = this.el.offsetHeight
-    for (const [cx, cy] of [
-      [0, 0],
-      [W, 0],
-      [0, H],
-      [W, H],
-    ]) {
-      sparkBurst(this.fx, cx, cy, tl, { count: 7, colors: GOLD, dist: 60, size: 8, ms: 700 })
-    }
-    void play(
-      this.el,
-      [
-        { boxShadow: '0 0 0 rgba(245,197,66,0)' },
-        { boxShadow: '0 0 46px rgba(245,197,66,0.8)', offset: 0.3 },
-        { boxShadow: '0 0 0 rgba(245,197,66,0)' },
-      ],
-      900,
-      tl,
-    )
-    await tl.wait(200)
-    // 3. 表紙に光が走る
-    void play(
-      cover.querySelector('.fxc-cover-sheen')!,
-      [{ transform: 'translateX(-130%) skewX(-18deg)' }, { transform: 'translateX(330%) skewX(-18deg)' }],
-      520,
-      tl,
-      { easing: 'cubic-bezier(.4,0,.2,1)' },
-    )
-    await tl.wait(480)
-    // 4. 表紙が浮き上がって消え、裏向きのマスが見える
-    void play(cover, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(-30px) scale(1.04)' }], 320, tl, {
-      easing: 'ease-in',
-      fill: 'forwards',
-    }).then(() => cover.remove())
-    await tl.wait(MID_AT + 200 - 1240)
-    if (tl.cancelled) return cover.remove()
-    // 5. 真ん中の FREE に金の星
-    this.freePop(true)
-    shake(this.el, tl, 4, 200)
-    await tl.wait(420)
-    this.el.classList.remove('is-dealing')
-    this.gloss(700)
-    await tl.wait(700)
-  }
-
-  private freePop(big: boolean): void {
+  private freePop(): void {
     const tl = this.tl
     const i = this.cells.indexOf(0)
     if (!this.nodes[i]) return
-    const ms = big ? 460 : 340
     void play(
       this.part(i, '.fxc-ink'),
       [{ transform: 'scale(1.8)', opacity: 0 }, { transform: 'scale(0.9)', opacity: 1, offset: 0.55 }, { transform: 'scale(1)', opacity: 1 }],
-      ms,
+      340,
       tl,
       { easing: 'cubic-bezier(.2,.8,.3,1)' },
     )
     void play(
       this.part(i, '.fxc-num'),
       [{ transform: 'scale(0.4)', opacity: 0 }, { transform: 'scale(1.15)', opacity: 1, offset: 0.6 }, { transform: 'scale(1)', opacity: 1 }],
-      ms,
+      340,
       tl,
     )
     const { x, y, w } = this.center(i)
-    sparkBurst(this.fx, x, y, tl, {
-      count: big ? 14 : 8,
-      colors: GOLD,
-      dist: w * (big ? 1.1 : 0.8),
-      size: big ? 10 : 7,
-      ms: big ? 800 : 560,
-      shape: 'star',
-    })
-    if (big) ring(this.fx, x, y, w * 1.1, '#ffe08a', tl, 640)
+    sparkBurst(this.fx, x, y, tl, { count: 8, colors: GOLD, dist: w * 0.8, size: 7, ms: 560, shape: 'star' })
   }
 
   // カード全体を光沢がなでる

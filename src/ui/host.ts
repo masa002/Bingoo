@@ -3,7 +3,7 @@ import { labelOf } from '../core/card'
 import type { Impact } from '../core/game'
 import { TIER_NAME, TIER_SHAPE, type Tier } from '../core/show'
 import type { Clock } from '../demo/clock'
-import type { DemoAuthority, EventKind, Settings } from '../demo/authority'
+import type { DemoAuthority, Settings } from '../demo/authority'
 import type { LocalHub } from '../net/hub'
 import type { Msg } from '../net/protocol'
 import { h, q } from './dom'
@@ -34,11 +34,6 @@ const HOST_HTML = `
   <div class="hc-row hc-speed">速度
     <button data-speed="0.5">×0.5</button><button data-speed="1" class="on">×1</button><button data-speed="2">×2</button><button data-speed="4">×4</button>
   </div>
-  <h4>イベント（次の「次へ」で起きる）</h4>
-  <div class="dp-ev">
-    <button data-ev="wild">🌈 全員確定（虹玉）</button><button data-ev="mole">モグラ撃退クエスト</button><button data-ev="moleMe">モグラ撃退（自分が本当にねらわれる）</button>
-  </div>
-  <p class="dp-note">指定しなくても、景品の減り方に合わせて自動で出ます（ビンゴが速すぎればモグラ撃退、なかなか出なければ虹玉）。モグラ撃退では、全員のスマホにボスモグラが出ます。本当にマスを埋められるのは、リーチの人のうち、たたいた数が少なかった人だけです</p>
   <h4>次の番号 <label class="dp-spoil-label"><input type="checkbox" class="dp-spoil" /> ネタバレ表示</label></h4>
   <div class="dp-grid"></div>
   <p class="dp-legend">数字をクリックで次の番号に指定。ネタバレ: <b class="b">B</b>=ビンゴになる人数 <b class="r">R</b>=リーチになる人数 ★=あなたがビンゴ ●=あなたがリーチ ・=あなたのカードにある</p>
@@ -46,7 +41,6 @@ const HOST_HTML = `
   <div class="dp-me">
     <button data-me="hit">次で当てる</button><button data-me="reach">リーチにする</button><button data-me="bingo">次でビンゴ</button>
   </div>
-  <p class="dp-note">上位チャレンジ中は、「次でビンゴ」でチャレンジ成功の番号が出ます</p>
   <h4>次の抽選の、あなたのスマホの色</h4>
   <div class="dp-tiers">
     <button data-tier="auto" class="on">自動</button>${[0, 1, 2, 3, 4].map((t) => `<button data-tier="${t}">${TIER_SHAPE[t as Tier]} ${TIER_NAME[t as Tier]}</button>`).join('')}
@@ -58,11 +52,7 @@ const HOST_HTML = `
   <h4>ゲーム設定</h4>
   <div class="dp-set">
     <label>人数 <select class="dp-size">${options([30, 100, 1000, 10000])}</select></label>
-    <label>下位の景品 <select class="dp-lower">${options([5, 10, 30, 50])}</select></label>
-  </div>
-  <div class="dp-set">
-    <label>上位の景品 <select class="dp-upper">${options([3, 5, 8, 10])}</select></label>
-    <label>ダブルチャンス <select class="dp-dc">${options([3, 5, 10])}</select></label>
+    <label>景品の数 <select class="dp-prizes">${options([5, 10, 30, 50])}</select></label>
   </div>
   <div class="dp-set">
     <label>シード <input class="dp-seed" spellcheck="false" /></label>
@@ -70,6 +60,13 @@ const HOST_HTML = `
   </div>
 </details>
 `
+
+// 選択肢にない値（URL の ?size= や ?prizes= で指定したもの）も、そのまま選べるように足しておく
+function choose(select: HTMLSelectElement, value: number): void {
+  const v = String(value)
+  if (![...select.options].some((o) => o.value === v)) select.add(new Option(v))
+  select.value = v
+}
 
 export class HostView {
   private readonly root: HTMLDivElement
@@ -97,7 +94,7 @@ export class HostView {
     this.$('.hc-next').addEventListener('click', () => this.next())
     this.$<HTMLInputElement>('.hc-auto').addEventListener('change', (e) => {
       this.auth.auto = (e.target as HTMLInputElement).checked
-      if (this.auth.auto && (this.auth.holding || (!this.auth.busy && this.auth.phase !== 'over'))) this.next()
+      if (this.auth.auto && !this.auth.busy && this.auth.phase !== 'done') this.next()
     })
     this.$<HTMLInputElement>('.hc-sound').addEventListener('change', (e) => {
       engine.enabled = (e.target as HTMLInputElement).checked
@@ -107,9 +104,6 @@ export class HostView {
         this.clock.speed = Number(b.dataset.speed)
         this.root.querySelectorAll('[data-speed]').forEach((x) => x.classList.toggle('on', x === b))
       }),
-    )
-    this.root.querySelectorAll<HTMLButtonElement>('[data-ev]').forEach((b) =>
-      b.addEventListener('click', () => this.auth.triggerEvent(b.dataset.ev as EventKind)),
     )
     this.$<HTMLInputElement>('.dp-spoil').addEventListener('change', () => this.render())
     this.$('.dp-grid').addEventListener('click', (e) => {
@@ -136,7 +130,7 @@ export class HostView {
     )
     const newGame = (seed: string) => {
       const num = (sel: string) => Number(this.$<HTMLSelectElement>(sel).value)
-      this.restart({ seed: seed || Math.random().toString(36).slice(2, 8), size: num('.dp-size'), lower: num('.dp-lower'), upper: num('.dp-upper'), dc: num('.dp-dc') })
+      this.restart({ seed: seed || Math.random().toString(36).slice(2, 8), size: num('.dp-size'), prizes: num('.dp-prizes') })
     }
     this.$('.dp-new').addEventListener('click', () => newGame(this.$<HTMLInputElement>('.dp-seed').value.trim()))
     // 主催コンソールの「新しいゲーム」は、いまの設定のまま、別の展開で始める
@@ -162,32 +156,13 @@ export class HostView {
       case 'snapshot': {
         const s = this.auth.settings
         this.$<HTMLInputElement>('.dp-seed').value = s.seed
-        this.$<HTMLSelectElement>('.dp-size').value = String(s.size)
-        this.$<HTMLSelectElement>('.dp-lower').value = String(s.lower)
-        this.$<HTMLSelectElement>('.dp-upper').value = String(s.upper)
-        this.$<HTMLSelectElement>('.dp-dc').value = String(s.dc)
+        choose(this.$<HTMLSelectElement>('.dp-size'), s.size)
+        choose(this.$<HTMLSelectElement>('.dp-prizes'), s.prizes)
         this.$('.dp-msg').textContent = ''
         this.hash = m.deckHash
         this.status('受付中 — 参加がそろったら「受付を締め切って開始」')
         break
       }
-      case 'eventPlay':
-        this.status('🌈 全員確定（虹玉）！')
-        break
-      case 'questBrief':
-        this.status(`緊急クエスト「モグラ撃退」の説明中 — 説明が終わったら「スタート」（${m.autoMs ? `自動進行: ${m.autoMs / 1000} 秒で開始` : '押さなくても 60 秒で開始'}）`)
-        break
-      case 'lastOneBrief':
-        this.status(`ラストワン争奪の説明中 — 景品 ${m.prizes} 個を ${m.entrants.length} 人で。説明が終わったら「スタート」（${m.autoMs ? `自動進行: ${m.autoMs / 1000} 秒で開始` : '押さなくても 60 秒で開始'}）`)
-        break
-      case 'questStart':
-        this.status(`モグラ撃退の最中 — みんながスマホでたたいています（リーチの ${m.targets.toLocaleString('ja-JP')} 人がピンチ）`)
-        break
-      case 'questProgress':
-        return
-      case 'questResult':
-        this.status(`モグラ撃退の結果 — 守った ${m.defended.toLocaleString('ja-JP')} 人／やられた ${m.lost.toLocaleString('ja-JP')} 人`)
-        break
       case 'finalBall':
         this.status(`この 1 球で、景品がなくなります（残り ${m.prizesLeft} 個）`)
         break
@@ -198,10 +173,6 @@ export class HostView {
       case 'numberRevealed':
         this.status(`${m.label} が出ました（結果を表示中）`)
         break
-      case 'prizeTime':
-        if (m.lastOne) this.status('ラストワン争奪 — 同時にビンゴした人が、スマホでガラポン中')
-        else this.status(m.entries.some((e) => e.isMe) ? '景品を開けています（あなたのスマホで開けてください）' : '景品を開けています')
-        break
       case 'idle':
         this.status(`待機中 — 抽選 ${m.totals.drawCount} 回目まで終了。「次へ」で次の抽選`)
         break
@@ -209,15 +180,6 @@ export class HostView {
         this.status(`待機中 — 抽選 ${m.totals.drawCount} 回目まで進めました。「次へ」で次の抽選`)
         break
       case 'gameOver':
-        this.status('景品がぜんぶ出ました。「ダブルチャンスへ」で進む')
-        break
-      case 'dcEntry':
-        this.status('ダブルチャンスの参加を受付中 —「参加をしめきる」で進む')
-        break
-      case 'dcSpin':
-        this.status('ガラポン中 — このあと当たった人を発表します')
-        break
-      case 'dcEnd':
         this.status('おつかれさまでした。もう一度遊ぶなら「新しいゲーム」')
         break
       case 'notice':
@@ -240,23 +202,12 @@ export class HostView {
     const busy = auth.busy
     const phase = auth.phase
     const next = this.$<HTMLButtonElement>('.hc-next')
-    // 司会の合図を待っている間（説明の画面、当選者の発表）は、同じボタンがその合図になる
-    const holding = auth.holding
-    next.textContent = holding
-      ? auth.holdLabel
-      : phase === 'reception'
-        ? '受付を締め切って開始 ▶'
-        : phase === 'over'
-          ? 'ダブルチャンスへ ▶'
-          : phase === 'dc-entry'
-            ? '参加をしめきる ▶'
-            : '次へ ▶'
-    next.disabled = !holding && ((busy && phase !== 'dc-entry') || phase === 'dc-spin' || phase === 'done')
-    if (holding && phase === 'dc-spin') this.status('当たった人を発表中 — 読み上げが終わったら「締めくくりへ」')
+    next.textContent = phase === 'reception' ? '受付を締め切って開始 ▶' : '次へ ▶'
+    next.disabled = busy || phase === 'done'
     // 終わったら、次に押すのは「新しいゲーム」
     this.$('.hc-new').classList.toggle('primary', phase === 'done')
-    this.$('.hc-hash').textContent = this.hash ? `抽選順と景品の並びのハッシュ ${this.hash.slice(0, 16)}…${auth.isTampered ? '（デモ操作で変更あり）' : ''}` : ''
-    const playing = phase === 'reception' || phase === 'playing'
+    this.$('.hc-hash').textContent = this.hash ? `抽選順のハッシュ ${this.hash.slice(0, 16)}…${auth.isTampered ? '（デモ操作で変更あり）' : ''}` : ''
+    const playing = phase !== 'done'
 
     // 次の番号の盤（ネタバレ表示はデモ専用。本番の主催卓には出さない）
     const spoil = this.$<HTMLInputElement>('.dp-spoil').checked
@@ -272,7 +223,7 @@ export class HostView {
       if (auth.forcedNumber === n) cls.push('forced')
       if (spoil && n === deckNext && auth.forcedNumber === null) cls.push('deck')
       if (imp?.newBingo) cls.push('hot')
-      const me = imp ? (imp.me.bingo || imp.me.challenge ? '★' : imp.me.reach ? '●' : imp.me.hit ? '・' : '') : ''
+      const me = imp ? (imp.me.bingo ? '★' : imp.me.reach ? '●' : imp.me.hit ? '・' : '') : ''
       const info = imp && !drawn ? `<small>${imp.newBingo ? `<b class="b">B${imp.newBingo}</b>` : ''}<b class="r">R${imp.newReach}</b>${me}</small>` : ''
       return `${head}<button class="${cls.join(' ')}" data-n="${n}" ${drawn || busy || !playing ? 'disabled' : ''} title="${labelOf(n)}">${n}${info}</button>`
     }).join('')
@@ -281,6 +232,6 @@ export class HostView {
       const t = b.dataset.tier === 'auto' ? null : Number(b.dataset.tier)
       b.classList.toggle('on', t === auth.forcedTier)
     })
-    this.root.querySelectorAll<HTMLButtonElement>('[data-me], [data-ff], [data-ev]').forEach((b) => (b.disabled = busy || !playing))
+    this.root.querySelectorAll<HTMLButtonElement>('[data-me], [data-ff]').forEach((b) => (b.disabled = busy || !playing))
   }
 }

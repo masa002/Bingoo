@@ -6,14 +6,13 @@ import type { DrawSfx } from './types'
 //   - 1 つの音を、役割の違う層で重ねて作る（低音の芯・雑音のアタック・音程のある本体・倍音の飾り・残響）
 //   - 時刻はすべて engine.now（ctx.currentTime）を基準に予約する
 //   - 段階（青 緑 赤 金 虹）が上がるほど、低く重い層と、高く華やかな層を足していく
-//   - 高い音で「キュイン」と上がる音色は確定音（kakutei）だけに使う。この音が鳴ったら確定、と覚えてもらう
 //   - 重ねたときのピークが 0.5 を超えないように層の音量を決める（リミッターに頼らない）。9kHz より上は鳴らさない
 //   - 伸ばす音（ライザー・鼓動・間の空気・PUSH 待ちの響き）は、止めるときに 15ms で絞ってから止める（プツッと鳴らさない）。
 //     溜めの音は impact()（着地）でもすべて止まる
 //
 // BGM の下げ・戻し（engine.duckBgm）もここで行う:
-//   ma() で 0、kakutei() と rainbowChord() で 0.15、fanfare() の間は 0.35、finalBall() の間は 0.3 に下げる。
-//   impact() で戻す。fanfare()・rainbowChord()・finalBall() は鳴り終わったら自分で戻す。silence() は戻さない
+//   ma() で 0、fanfare() の間は 0.35、finalBall() の間は 0.3 に下げる。
+//   impact() で戻す。fanfare()・finalBall() は鳴り終わったら自分で戻す。silence() は戻さない
 
 // ---- 道具 -------------------------------------------------------------------
 
@@ -335,27 +334,6 @@ function pad(
   }
 }
 
-// 合唱のような「アー」。のこぎり波の和音を、母音「ア」の共鳴（フォルマント）に通す
-const FORMANT_A: readonly (readonly [freq: number, q: number, level: number])[] = [
-  [800, 3, 1],
-  [1150, 4, 0.6],
-  [2900, 5, 0.25],
-]
-
-function choir(t: number, freqs: readonly number[], o: { gain: number; attack: number; hold: number; release: number; reverb?: number }): void {
-  const g = amp(dest({ reverb: o.reverb }))
-  const end = sustain(g.gain, t, o.gain, o.attack, t + o.hold, o.release)
-  const mix = ac().createGain()
-  for (const [f, q, level] of FORMANT_A) mix.connect(filter('bandpass', f, q, amp(g, level)))
-  mix.connect(filter('lowpass', 900, 0.7, amp(g, 0.2)))
-  freqs.forEach((f, i) => {
-    for (const side of [-1, 1]) {
-      const s = osc('sawtooth', f, t, end, amp(pan(side * 0.5, mix), 0.5), side * 7)
-      vibrato(t, end, 4.6 + i * 0.3 + side * 0.12, 14, o.attack + 0.3).connect(s.detune)
-    }
-  })
-}
-
 // きらめきの粒（短く高い鐘）
 function glint(t: number, f: number, o: Place & { gain: number }): void {
   const d = dest(o)
@@ -458,22 +436,6 @@ function fwip(t: number, p: number): void {
   bp.frequency.setValueAtTime(3200, t)
   bp.frequency.exponentialRampToValueAtTime(900, t + d)
   noise(t, t + d + 0.01, bp)
-}
-
-// ガラスの小さな鳴り（ピキッ）
-function ping(t: number, f: number, p: number, gain: number): void {
-  const g = amp(dest({ pan: p, reverb: 0.35 }))
-  const end = perc(g.gain, t, gain, 0.0008, rand(0.015, 0.045))
-  const s = osc('sine', f, t, end, g)
-  s.frequency.exponentialRampToValueAtTime(f * 0.96, end)
-}
-
-// 氷がきしむ低い音（ギ…ギギ…）。低いのこぎり波の音程を不規則に飛ばし、帯域を絞る
-function creak(t: number, dur: number): void {
-  const g = amp(dest({ reverb: 0.1 }))
-  shape(g.gain, t, dur, (x) => 0.06 * swell(x, 0.7), 16)
-  const s = osc('sawtooth', 60, t, t + dur + 0.02, filter('bandpass', 420, 2.2, g))
-  for (let at = t + 0.03; at < t + dur; at += rand(0.025, 0.07)) s.frequency.setValueAtTime(rand(38, 90), at)
 }
 
 // ためる音（ギュイッ）。低いのこぎり波が 2 オクターブ駆け上がり、共鳴するローパスが追いかける
@@ -599,82 +561,6 @@ function unduck(ms: number, after = 0): void {
   duckTimer = window.setTimeout(() => {
     if (seq === duckSeq) engine.duckBgm(1, ms)
   }, after * 1000)
-}
-
-// ---- 確定音の部品 -----------------------------------------------------------
-
-// 「キュイン」1 回分（85ms）。矩形波とのこぎり波を混ぜ、速く上がって細かく揺れ、最後は口を閉じるようにこもる
-function chirp(t: number, p: number, to: AudioNode): void {
-  const d = 0.085
-  const g = amp(pan(p, to))
-  g.gain.setValueAtTime(0, t)
-  g.gain.linearRampToValueAtTime(0.26, t + 0.004)
-  g.gain.setValueAtTime(0.26, t + d - 0.022)
-  g.gain.linearRampToValueAtTime(0, t + d)
-  const lp = filter('lowpass', 7500, 1.4, g)
-  lp.frequency.setValueAtTime(7500, t + d - 0.03)
-  lp.frequency.exponentialRampToValueAtTime(2400, t + d)
-  const vib = vibrato(t, t + d + 0.02, 24, 35, 0.01)
-  // はじめ速く、上のほうでゆっくり（キュ→イン）
-  const rise = (x: number): number => 1200 * Math.pow(2600 / 1200, 1 - Math.pow(1 - x, 2.6))
-  for (const [type, level, det] of [['square', 0.42, 0], ['sawtooth', 0.36, 8], ['sawtooth', 0.28, -10]] as const) {
-    const s = osc(type, 1200, t, t + d + 0.02, amp(lp, level), det)
-    shape(s.frequency, t, 0.068, rise, 14)
-    s.frequency.linearRampToValueAtTime(2520, t + d)
-    vib.connect(s.detune)
-  }
-}
-
-// 「ちゅいーん」（1.18 秒）。700Hz から 3kHz へ、はじめ速く、だんだんゆっくり上がる。途中から歌うようなビブラート
-function whine(t: number, to: AudioNode): void {
-  const rise = 1.0
-  const len = 1.18
-  const f0 = 700
-  const f1 = 3000
-  const curve = (x: number): number => f0 * Math.pow(f1 / f0, 1 - Math.pow(1 - x, 2))
-  // 「ち」の子音
-  burst(t, { type: 'bandpass', f: 5200, q: 0.9, gain: 0.22, tau: 0.012, to })
-  const g = amp(to)
-  g.gain.setValueAtTime(0, t)
-  g.gain.linearRampToValueAtTime(0.7, t + 0.012)
-  g.gain.linearRampToValueAtTime(1, t + 0.3)
-  g.gain.setValueAtTime(1, t + 0.8)
-  g.gain.linearRampToValueAtTime(0, t + len)
-  // 「ん」: 終わりに向けてこもる
-  const lp = filter('lowpass', 8000, 0.7, g)
-  lp.frequency.setValueAtTime(8000, t + 0.82)
-  lp.frequency.exponentialRampToValueAtTime(2000, t + len)
-  const vib = vibrato(t + 0.2, t + len + 0.05, 6.5, 38, 0.5, 8.5)
-  // [波形, 倍率, 音量, ずらし（セント）, 定位]。左右にずらした相方で広げ、1 オクターブ下で芯、上できらめきを足す
-  const layers = [
-    ['square', 1, 0.08, 0, 0],
-    ['sawtooth', 1, 0.075, 0, 0],
-    ['sawtooth', 1, 0.058, 9, -0.55],
-    ['sawtooth', 1, 0.058, -9, 0.55],
-    ['sine', 0.5, 0.1, 0, 0],
-    ['triangle', 2, 0.025, 0, 0],
-  ] as const
-  for (const [type, mul, level, det, p] of layers) {
-    const s = osc(type, f0 * mul, t, t + len + 0.03, amp(pan(p, lp), level), det)
-    shape(s.frequency, t, rise, (x) => curve(x) * mul, 28)
-    s.frequency.linearRampToValueAtTime(f1 * 1.05 * mul, t + len)
-    vib.connect(s.detune)
-  }
-}
-
-// 帰還のない多重エコー（高い成分だけを、左右交互に返す）。taps は [遅れ（秒）, 音量, 定位]
-function echoes(from: AudioNode, taps: readonly (readonly [delay: number, level: number, pan: number])[]): void {
-  const c = ac()
-  const hp = c.createBiquadFilter()
-  hp.type = 'highpass'
-  hp.frequency.value = 1600
-  from.connect(hp)
-  for (const [delay, level, p] of taps) {
-    const d = c.createDelay(1)
-    d.delayTime.value = delay
-    hp.connect(d)
-    d.connect(amp(dest({ pan: p, reverb: 0.5 }), level))
-  }
 }
 
 // ---- 抽選の効果音 -------------------------------------------------------------
@@ -1130,91 +1016,6 @@ export const drawSfx: DrawSfx = {
     bell(t + 0.2, midi(84), { gain: 0.03, tau: 0.8, pan: -0.2, reverb: 0.4 })
     bell(t + 0.23, midi(91), { gain: 0.025, tau: 0.8, pan: 0.2, reverb: 0.4 })
     sparkle(t + 0.25, 0.7, 8, { lo: 2000, hi: 4800, gain: 0.022 })
-  },
-
-  // 確定音（虹のときだけ）: 「キュイン・キュイン」（左・右）→「ちゅいーん」→ きらきらの残響。
-  // 専用の経路で 8kHz あたりから緩く削り、6.5kHz より上も少し下げる（明るく強いが、耳に痛くない）
-  kakutei() {
-    if (!engine.ready) return
-    duck(0.15, 120)
-    stopBeats()
-    cut(0.05)
-    if (!engine.enabled) return
-    const c = ac()
-    const t = soon()
-    const chain = c.createGain()
-    const shelf = c.createBiquadFilter()
-    shelf.type = 'highshelf'
-    shelf.frequency.value = 6500
-    shelf.gain.value = -4
-    const lp = c.createBiquadFilter()
-    lp.type = 'lowpass'
-    lp.frequency.value = 8000
-    lp.Q.value = 0.5
-    chain.connect(shelf).connect(lp).connect(dest({ reverb: 0.45 }))
-    echoes(lp, [[0.11, 0.26, -0.7], [0.23, 0.19, 0.7], [0.35, 0.13, -0.6], [0.47, 0.09, 0.6], [0.6, 0.05, 0]])
-    chirp(t, -0.3, chain)
-    chirp(t + 0.12, 0.3, chain)
-    whine(t + 0.26, chain)
-    sparkle(t + 0.5, 1.4, 16, { lo: 2100, hi: 5200, gain: 0.028, to: chain })
-  },
-
-  // 虹のヒビ: 細かいヒビがだんだん密になり（ピキ…ピキピキッ）、氷がきしみ、隙間から光が漏れ、最後に大きく割れる
-  crack() {
-    if (!live()) return
-    const t = soon()
-    const dur = 1.3
-    const n = 30
-    for (let i = 0; i < n; i++) {
-      const x = Math.pow((i + Math.random() * 0.9) / n, 0.65)
-      const at = t + x * dur
-      const p = rand(-0.75, 0.75)
-      burst(at, {
-        type: 'bandpass',
-        f: rand(1800, 5800),
-        q: rand(4, 9),
-        gain: rand(0.25, 0.5) * (0.55 + 0.45 * x),
-        attack: 0.0005,
-        tau: rand(0.0025, 0.006),
-        pan: p,
-        reverb: 0.15,
-      })
-      if (Math.random() < 0.35) ping(at, rand(2800, 5600), p, 0.016 + 0.018 * x)
-    }
-    creak(t, dur)
-    whoosh(t, dur + 0.25, { f0: 1800, f1: 5200, q: 3, gain: 0.05, peak: 0.85, reverb: 0.4 })
-    const tb = t + dur
-    burst(tb, { type: 'bandpass', f: 3200, q: 0.55, gain: 0.2, tau: 0.03, pan: -0.3 })
-    burst(tb + 0.004, { type: 'bandpass', f: 3800, q: 0.55, gain: 0.2, tau: 0.03, pan: 0.3 })
-    metal(tb, [2350, 3810, 5230, 6870], { gain: 0.045, tau: 0.35, reverb: 0.45 })
-    thump(tb, 140, 60, { gain: 0.15, tau: 0.08 })
-  },
-
-  // 虹の和音（全員確定のピーク）: 虹のグリッサンドが左から右へ駆け上がり、
-  // 大きな和音（低音・パッド・合唱の「アー」・鐘・シンバル）が着地して、きらきらが長く降り注ぐ
-  rainbowChord() {
-    if (!engine.ready) return
-    duck(0.15, 200)
-    unduck(2500, 3.4)
-    stopBeats()
-    cut(0.05)
-    if (!engine.enabled) return
-    const t = soon()
-    const run = [60, 64, 67, 71, 74, 76, 79, 83, 86, 88, 91] // ド ミ ソ シ レ…（Cmaj9）
-    run.forEach((n, i) =>
-      pluck(t + i * 0.028, midi(n), { gain: 0.04, tau: 0.4, pan: -0.8 + (1.6 * i) / (run.length - 1), reverb: 0.45, bright: 4 }),
-    )
-    const hit = t + run.length * 0.028
-    thump(hit, 90, 42, { gain: 0.16, tau: 0.35, glide: 0.5, drive: 1.3 })
-    crash(hit, { gain: 0.045, tau: 1.1, reverb: 0.45 })
-    const bass = amp(dest({ reverb: 0.2 }))
-    const bend = sustain(bass.gain, hit, 1, 0.06, hit + 2.2, 1.2)
-    osc('sine', midi(36), hit, bend, amp(bass, 0.12))
-    osc('triangle', midi(48), hit, bend, amp(bass, 0.06))
-    pad(hit, notes(55, 60, 64, 67, 71, 74), { gain: 0.022, attack: 0.12, hold: 2.2, release: 1.4, lp: 1500, lpTo: 4200, spread: 12, vib: 8, reverb: 0.45 })
-    choir(hit + 0.05, notes(60, 64, 67, 72), { gain: 0.26, attack: 0.3, hold: 2.1, release: 1.5, reverb: 0.6 })
-    ;[84, 88, 91, 96].forEach((n, i) => bell(hit + i * 0.03, midi(n), { gain: 0.034, tau: 1.6, pan: -0.4 + i * 0.27, reverb: 0.5 }))
-    sparkle(hit + 0.1, 3.0, 28, { lo: 1800, hi: 5200, gain: 0.032, reverb: 0.6 })
   },
 
   // 「この1球で景品が尽きる」: ドン、ドン → ジャーン（sus4）→ 属七で解決させずに引っぱり、ティンパニのロールで張りつめる

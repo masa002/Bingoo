@@ -226,9 +226,6 @@ registerGallery(
   ...(['small', 'medium', 'big'] as const).map((size) =>
     item(`fanfare-${size}`, `fanfare ${size}`, FANFARE_NOTE[size], once(() => sfx.fanfare(size), size === 'big' ? 4400 : 2600)),
   ),
-  item('kakutei', 'kakutei 確定音（虹だけ）', 'キュイン・キュイン → ちゅいーん → きらきら。BGM は 0.15 まで下がる', once(sfx.kakutei, 2800)),
-  item('crack', 'crack 虹のヒビ', 'ピキ…ピキピキッ → 氷のきしみ → 最後に大きく割れる', once(sfx.crack, 2400)),
-  item('rainbow-chord', 'rainbowChord 虹の和音', '虹のグリッサンド → 大きな和音（合唱の「アー」・鐘）→ 降り注ぐきらきら', once(sfx.rainbowChord, 4800)),
   item('final-ball', 'finalBall 最後の 1 球', 'ドン、ドン → ジャーン → 属七で解決させずに張りつめる', once(sfx.finalBall, 3000)),
 
   // ---- 流れ（本番に近い順番と間隔） -------------------------------------------
@@ -273,46 +270,6 @@ registerGallery(
       },
       FLOW,
     ),
-  ),
-  item(
-    'flow-rainbow',
-    '全員確定: 止める → 確定音 → ヒビ → 虹の和音',
-    '大画面の虹。すべてを止めて、確定音で「確定」を知らせ、ヒビから虹の和音へ',
-    (tl, say) => {
-      reel(tl, 0, 900, 55)
-      return cue(tl, 8800, [
-        [
-          900,
-          () => {
-            say('すべてを止める')
-            sfx.silence()
-            sfx.ma()
-          },
-        ],
-        [
-          1700,
-          () => {
-            say('確定音')
-            sfx.kakutei()
-          },
-        ],
-        [
-          3400,
-          () => {
-            say('虹のヒビ')
-            sfx.crack()
-          },
-        ],
-        [
-          4900,
-          () => {
-            say('全員確定！')
-            sfx.rainbowChord()
-          },
-        ],
-      ])
-    },
-    FLOW,
   ),
   item(
     'flow-final',

@@ -1,4 +1,3 @@
-import type { PrizeNames, Rarity } from '../core/prizes'
 import { Rng } from '../core/rng'
 import { personalBeats, type Tier } from '../core/show'
 import type { Msg, Phase, PhoneCommand } from './protocol'
@@ -16,8 +15,6 @@ export const LEAD_MS = 700
 export const SHARD_SIZE = 800
 export const MAX_PLAYERS = 12000
 export const NAME_MAX = 12 // 表示名の長さ（文字）
-// モグラ撃退で 1 人が叩ける数の上限（10 秒で出るモグラは約 31 匹）。端末から届いた数は、この範囲に丸める
-export const QUEST_MAX_SCORE = 40
 // 受け口が、つなぎ直した端末のために覚えておくメッセージの数
 export const RING_SIZE = 96
 // つなぎ直したとき、見逃したメッセージがこの時間より新しければ続きから流す。古ければ、いまの状態（snapshot）を渡す。
@@ -56,11 +53,10 @@ export const KEEPALIVE = { ping: 'ping', pong: 'pong' } as const
 // ---- 端末 → サーバー --------------------------------------------------------
 
 export type HostCommand =
-  // 「次へ」「スタート」「参加をしめきる」「締めくくりへ」。from は、押したときに主催の画面が見ていた進行の位置（host の step）。
+  // 「次へ」（受付中は「ゲームを始める」）。from は、押したときに主催の画面が見ていた進行の位置（host の step）。
   // サーバーのいまの位置と違えば捨てる（2 人の主催がほぼ同時に押しても、2 回進まないように）。from がなければ、いつでも進める（デモ・試験用）
   | { type: 'next'; from?: string }
   | { type: 'auto'; on: boolean } // 自動進行
-  | { type: 'trigger'; kind: 'wild' | 'mole' | null } // 次の「次へ」でイベントを起こす（null で取り消す）
   | { type: 'bots'; count: number } // リハーサル用の仮想の参加者を足す（受付中だけ）
   | { type: 'reset'; settings?: LiveSettings } // 最初からやり直す（参加者はそのまま。カードは配り直す）
 
@@ -71,42 +67,19 @@ export type Up =
 // ---- ゲームの設定 -----------------------------------------------------------
 
 export interface LiveSettings {
-  lower: number // 下位（C・R）の数
-  upper: number // 上位（SR・UR）の数
-  dc: number // ダブルチャンス用の数
-  prizeNames?: PrizeNames // 実際の景品の名前（なければ見本の名前）
+  prizes: number // 景品の数。ビンゴした人がこの数に届いたら、ゲームは終わり（同じ番号でそろった人は全員ビンゴとして記録する）
 }
 
 // 景品の数の範囲（画面の入力と、サーバーの検査で同じものを使う）
-export const SETTINGS_LIMITS = { lower: [1, 1000], upper: [0, 200], dc: [0, 200], nameMax: 40 } as const
+export const SETTINGS_LIMITS = { prizes: [1, 1000] } as const
 
 // 端末から届いた設定を確かめて、きれいにする。おかしければ null
 export function cleanSettings(x: unknown): LiveSettings | null {
   if (!x || typeof x !== 'object') return null
-  const o = x as Record<string, unknown>
-  const out = { lower: 0, upper: 0, dc: 0 } as LiveSettings
-  for (const key of ['lower', 'upper', 'dc'] as const) {
-    const v = o[key]
-    const [min, max] = SETTINGS_LIMITS[key]
-    if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) return null
-    out[key] = v
-  }
-  const names = o.prizeNames
-  if (names && typeof names === 'object') {
-    const clean: PrizeNames = {}
-    for (const rank of ['C', 'R', 'SR', 'UR', 'DC'] as const) {
-      const list = (names as Record<string, unknown>)[rank]
-      if (!Array.isArray(list)) continue
-      const items = list
-        .filter((s): s is string => typeof s === 'string')
-        .map((s) => [...s.replace(/[\u0000-\u001f\u007f]/g, '').trim()].slice(0, SETTINGS_LIMITS.nameMax).join(''))
-        .filter((s) => s !== '')
-        .slice(0, 1000)
-      if (items.length) clean[rank] = items
-    }
-    if (Object.keys(clean).length) out.prizeNames = clean
-  }
-  return out
+  const v = (x as Record<string, unknown>).prizes
+  const [min, max] = SETTINGS_LIMITS.prizes
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) return null
+  return { prizes: v }
 }
 
 // ---- HTTP -------------------------------------------------------------------
@@ -120,7 +93,7 @@ export function cleanSettings(x: unknown): LiveSettings | null {
 // GET  /api/g/:code/sse           WebSocket が通らないときの代わり（text/event-stream。data: に Down の JSON）
 // GET  /api/g/:code/poll          それも通らないときの代わり → PollRes
 // POST /api/g/:code/cmd           sse・poll の端末からのコマンド         { cmds: (PhoneCommand | HostCommand)[] }
-// GET  /api/g/:code/results       当選者の一覧（主催だけ）               → ResultRow[]
+// GET  /api/g/:code/results       ビンゴした人の一覧（主催だけ）         → ResultRow[]
 // GET  /api/time                  → { now }（sse・poll の時計合わせ）
 //
 // つなぐときの問い合わせ（ws・sse・poll・cmd・results で同じ）:
@@ -177,12 +150,13 @@ export interface PollRes {
   bye?: 'closed' | 'auth'
 }
 
+// ビンゴした人の一覧の 1 行（ビンゴした順）
 export interface ResultRow {
+  rank: number // ビンゴした順番（同じ番号でそろった人は同じ順番）
   name: string
   cardNo: number // カードの No.（スマホの上に出ている番号。景品を渡すときに、スマホを見せてもらって確かめる）
-  rarity: Rarity | null
-  prize: string
-  how: 'bingo' | 'challenge' | 'double-chance'
+  drawNo: number // 何回目の番号でそろったか
+  label: string // そろった番号（O61 など）
   bot: boolean
 }
 
@@ -209,7 +183,6 @@ export function inflate(frame: Frame, me: number): Msg {
       if (item && typeof item === 'object' && 'idx' in item) (item as { isMe: boolean }).isMe = (item as { idx: number }).idx === me
     }
   }
-  if (msg.type === 'lastOneBrief') msg.meIn = msg.entrants.some((e) => e.isMe)
   return msg
 }
 

@@ -53,9 +53,7 @@ function startDemo(): void {
   const settings: Settings = {
     seed: params.get('seed') ?? Math.random().toString(36).slice(2, 8),
     size: num('size', 1000),
-    lower: num('lower', 30),
-    upper: num('upper', 8),
-    dc: num('dc', 5),
+    prizes: num('prizes', 30), // 景品の数
   }
 
   const hub = new LocalHub()

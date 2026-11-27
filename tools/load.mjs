@@ -31,8 +31,7 @@ const POLL_MS = 1500
 const KEEPALIVE_MS = 25000
 const KEEPALIVE_WAIT_MS = 10000
 const CONNECT_TIMEOUT_MS = 30000
-const STALL_MS = 100000 // これだけ何も届かなければ「進行が止まった」とみなす（いちばん長い待ちは、景品の選択の 40 秒）
-const IDLE_RATE = 0.1 // モグラ撃退で、叩かない人の割合
+const STALL_MS = 100000 // これだけ何も届かなければ「進行が止まった」とみなす（1 回の抽選は長くても 20 秒ほど。主催が手で進めるときの間も見込む）
 
 // つなぎ直しの待ち時間: 0.5 秒から倍々で最大 8 秒。毎回ばらつき（0〜100%）を足す
 const backoff = (attempt) => Math.min(8000, 500 * 2 ** attempt) * (1 + Math.random())
@@ -49,17 +48,13 @@ const SPEC = {
   'no-host': { flag: true, help: '進行はしない（参加者だけ入る）。2 台目からの PC で、--code と一緒に使う' },
   expect: { d: 0, num: true, help: 'この人数が参加するまで、始めるのを待つ（既定は --players + --bots）' },
   bots: { d: 0, num: true, help: 'サーバーの中の仮想の参加者を足す（接続はしない人）' },
-  lower: { d: 0, num: true, help: '下位の景品の数（既定は人数の 3%）' },
-  upper: { d: 0, num: true, help: '上位の景品の数（既定は下位の 1/4）' },
-  dc: { d: 0, num: true, help: 'ダブルチャンスの景品の数（既定は下位の 1/6）' },
+  prizes: { d: 0, num: true, help: '景品の数。ビンゴした人がこの数に届いたら終わる（既定は人数の 3%。3 以上）' },
   concurrency: { d: 50, num: true, help: '参加を同時にいくつ進めるか' },
   scenario: { d: 'normal', help: 'normal か storm（途中で全員を一度に切って、つなぎ直す）' },
-  'quest-at': { d: 3, num: true, help: '何回目の番号のあとで、モグラ撃退を 1 回起こすか（全員が数を送る、いちばん混む場面。0 なら起こさない）' },
   'storm-at': { d: 5, num: true, help: 'storm: 何回目の番号のあとで切るか' },
   'storm-hold': { d: 0, num: true, help: 'storm: 切ってからつなぎ直すまでに足す時間（ms）。6000 にすると、見逃した分が古くなって、全員が snapshot で戻る' },
   transport: { d: 'ws', help: 'ふつうの人の方式（ws・sse・poll）' },
   fallback: { d: 0, num: true, help: 'sse と poll でつなぐ人の割合（0.05 なら 5%。半分ずつ）' },
-  challenge: { d: 0.25, num: true, help: '当たった人が上位チャレンジを選ぶ割合' },
   'min-connect': { d: 99.5, num: true, help: '合格の基準: つなげた割合（%）' },
   'min-ontime': { d: 99, num: true, help: '合格の基準: at に間に合った割合（%。ws と sse）' },
   'min-reveal': { d: 99.9, num: true, help: '合格の基準: 番号の発表を受け取った割合（%）' },
@@ -112,7 +107,6 @@ function die(text) {
 
 const nowMs = () => performance.timeOrigin + performance.now()
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const rand = (n) => Math.floor(Math.random() * n)
 
 // 全角の文字は 2 桁ぶんとして、表の列をそろえる
 function width(s) {
@@ -234,12 +228,6 @@ const stats = {
   cmds: 0,
   cmdDropped: 0,
   cmdFailed: 0,
-  questSent: 0,
-  questOk: 0,
-  choices: 0,
-  challenges: 0,
-  entries: 0,
-  entryOk: 0,
   catchup: 0, // つなぎ直しのあとで、まとめて届いた分（遅れには数えない）
 }
 const hist = { join: new Hist(), connect: new Hist(), rtt: new Hist(0, 60000) }
@@ -258,15 +246,8 @@ const run = {
   joinMs: NaN,
   endedAt: NaN,
   draws: 0,
-  quests: 0,
-  wilds: 0,
-  questAsked: null,
-  overSeen: false,
-  dcSeen: false,
-  lastNext: 0,
   lastFrameAt: nowMs(),
   storm: null,
-  hostState: null,
   maxConnected: 0,
   truth: [],
   results: null,
@@ -729,8 +710,6 @@ class Player {
     this.token = ''
     this.client = null
     this.known = new Uint8Array(76) // 知っている番号
-    this.questSent = null
-    this.entered = false
   }
 
   async join() {
@@ -769,11 +748,6 @@ class Player {
     }
   }
 
-  // サーバーの時刻 at に動く（画面に出る時刻を基準に、人が動くまでの間を足す）
-  at(serverT, fn) {
-    setTimeout(() => !run.finished && fn(), Math.max(0, clock.local(serverT) - nowMs()))
-  }
-
   learn(n, how) {
     if (!(n >= 1 && n <= 75) || this.known[n]) return null
     this.known[n] = 1
@@ -806,62 +780,6 @@ class Player {
       case 'bulkDrawn':
         for (const n of full().b.numbers ?? []) this.learn(n, live ? 'live' : 'later')
         break
-      case 'questStart': {
-        // 叩く時間の間は 2 秒に 1 回、途中の数を送り、終わったら 1 回だけ結果を送る（スマホと同じ）
-        this.questSent = null
-        if (Math.random() < IDLE_RATE) break
-        const m = merged(full())
-        const score = Math.random() < 0.28 ? 3 + rand(10) : 18 + rand(13)
-        const start = at + m.introMs
-        const end = start + m.playMs
-        for (let ts = start + 500 + Math.random() * 1500; ts < end; ts += 2000) {
-          const sofar = Math.round((score * (ts - start)) / m.playMs)
-          this.at(ts, () => c.send({ type: 'questProgress', score: sofar }))
-        }
-        this.at(end + Math.random() * 300, () => {
-          this.questSent = score
-          c.send({ type: 'questScore', score })
-        })
-        break
-      }
-      case 'questResult': {
-        if (this.questSent === null) break
-        // 送った数が、そのまま自分の結果になっているか（締め切りに間に合ったか）
-        stats.questSent++
-        if (merged(full()).me?.score === this.questSent) stats.questOk++
-        this.questSent = null
-        break
-      }
-      case 'prizeTime': {
-        const b = full().b
-        // 当たった人の一覧は全員で同じなので、番号で引ける表を 1 回だけ作る
-        const byIdx = (b._byIdx ??= new Map((b.entries ?? []).map((e) => [e.idx, e])))
-        const mine = byIdx.get(this.idx)
-        if (!mine?.rarity) break
-        // 本物のスマホと同じく、発表が画面に出たらすぐ「見ました」を送る（送らないスマホは、眠っているとみなされて、選ぶのを待ってもらえない）
-        this.at(at, () => c.send({ type: 'prizeSeen' }))
-        const kind = mine.choice?.allowed && Math.random() < opt.challenge ? 'challenge' : 'receive'
-        stats.choices++
-        if (kind === 'challenge') stats.challenges++
-        this.at(at + (b.lastOne?.durationMs ?? 0) + 2000 + Math.random() * 6000, () => c.send({ type: 'choice', kind }))
-        break
-      }
-      case 'dcEntry': {
-        if (!merged(full()).meEligible) break
-        this.at(at + 1000 + Math.random() * 12000, () => {
-          this.entered = true
-          c.send({ type: 'entry' })
-        })
-        break
-      }
-      case 'dcSpin': {
-        if (!this.entered) break
-        // エントリーが届いていれば、自分の玉が入っている
-        stats.entries++
-        if (merged(full()).balls?.length) stats.entryOk++
-        this.entered = false
-        break
-      }
     }
   }
 }
@@ -877,18 +795,13 @@ const watcher = {
     if (type !== null && !NOT_FOR_PLAYERS.has(type)) bseq.add(s)
     switch (type) {
       case 'host': {
-        const h = (run.hostState = full().b)
+        const h = full().b
         run.maxConnected = Math.max(run.maxConnected, h.connected ?? 0)
-        if (h.phase === 'over' && !h.busy) run.overSeen = true
-        if (h.phase === 'dc-entry' || h.phase === 'dc-spin') run.dcSeen = true
         if (h.phase === 'done') finish()
-        drive()
         break
       }
       case 'notice':
-        // 自分で頼んだモグラ撃退の「次の『次へ』で起きます」は、気になることに入れない
-        if (run.questAsked === 'sent') run.questAsked = 'done'
-        else notices.push(full().b.text)
+        notices.push(full().b.text)
         break
       case 'numberRevealed': {
         const b = full().b
@@ -898,45 +811,18 @@ const watcher = {
         r.drawNo = b.drawNo
         r.at = at
         run.draws = Math.max(run.draws, b.drawNo)
-        // 主催の「イベントを手で起こす」と同じ。次の抽選の代わりに、モグラ撃退が始まる
-        if (driving && hostClient && !run.questAsked && opt['quest-at'] > 0 && b.drawNo >= opt['quest-at']) {
-          run.questAsked = 'sent'
-          hostClient.send({ type: 'trigger', kind: 'mole' })
-        }
         if (opt.scenario === 'storm' && !run.storm && b.drawNo >= opt['storm-at']) {
           run.storm = { at: null, count: 0 }
           setTimeout(storm, Math.max(0, clock.local(at) - nowMs()) + 1500)
         }
         break
       }
-      case 'questStart':
-        if (c.role === 'stage') run.quests++
-        break
-      case 'eventPlay':
-        if (c.role === 'stage') run.wilds++
-        break
       case 'gameOver':
-        run.overSeen = true
-        drive()
-        break
-      case 'dcEntry':
-        run.dcSeen = true
-        break
-      case 'dcEnd':
+        // ビンゴした人が景品の数に届いた（か、番号が尽きた）。ゲームはここで終わり
         finish()
         break
     }
   },
-}
-
-// 主催の役: ゲームが終わったら「次へ」でダブルチャンスへ進める。
-// ダブルチャンスの受付中に「次へ」を押すと締め切りになるので、押すのは 1 回だけ（届かなかったときだけ、もう一度）
-function drive() {
-  if (!driving || run.finished || !hostClient) return
-  if (!run.overSeen || run.dcSeen || nowMs() - run.lastNext < 4000) return
-  run.lastNext = nowMs()
-  // 本物の主催の画面と同じく、見ていた進行の位置を付ける（届くまでに進んでいたら、サーバーが捨てる）
-  hostClient.send(run.hostState?.step ? { type: 'next', from: run.hostState.step } : { type: 'next' })
 }
 
 function storm() {
@@ -982,9 +868,8 @@ async function setup() {
   let totpSecret = null
   if (!code) {
     const total = opt.players + opt.bots
-    // 数の範囲は wire.ts の SETTINGS_LIMITS（下位 1〜1000、上位とダブルチャンスは 0〜200。整数）
-    const lower = Math.min(1000, opt.lower || Math.max(3, Math.round(total * 0.03)))
-    const settings = { lower, upper: Math.min(200, opt.upper || Math.max(1, Math.round(lower / 4))), dc: Math.min(200, opt.dc || Math.max(1, Math.round(lower / 6))) }
+    // 数の範囲は wire.ts の SETTINGS_LIMITS（景品の数は 1〜1000 の整数）
+    const settings = { prizes: Math.max(1, Math.min(1000, Math.round(opt.prizes) || Math.max(3, Math.round(total * 0.03)))) }
     const r = await http('POST', '/games', { body: { adminKey: opt['admin-key'], settings } })
     if (typeof r?.code !== 'string' || typeof r?.hostKey !== 'string') throw new Error('POST /api/games の返事に code と hostKey がありません')
     code = r.code
@@ -992,7 +877,7 @@ async function setup() {
     // 主催のログインには、認証アプリの 6 桁も要る。作ったときにもらった秘密の文字列から、この道具が自分で計算する
     totpSecret = typeof r.totpUri === 'string' ? (/[?&]secret=([^&]+)/.exec(r.totpUri)?.[1] ?? null) : null
     run.settings = settings
-    say(`ゲームを作りました: ${code}（景品 下位 ${settings.lower}・上位 ${settings.upper}・ダブルチャンス ${settings.dc}）`)
+    say(`ゲームを作りました: ${code}（景品 ${settings.prizes}）`)
     say(`大画面: ${base}/?g=${code}&view=stage　主催: ${base}/?g=${code}&view=host（主催キー ${hostKey}）`)
   }
   const st = await http('GET', `/g/${code}/state`)
@@ -1064,7 +949,6 @@ function watchdog() {
   if (nowMs() - run.startedAt > opt['max-minutes'] * 60000) return finish(`${opt['max-minutes']} 分たっても終わらないので、打ち切りました`)
   // 進行をしない PC では、主催が始めるまで何も届かないことがある
   if ((driving || run.draws > 0) && nowMs() - run.lastFrameAt > STALL_MS) finish(`進行が止まりました（${STALL_MS / 1000} 秒、何も届きません）`)
-  drive()
 }
 
 async function main() {
@@ -1177,10 +1061,10 @@ function report(liveAtEnd, loop) {
   out.push(
     table([
       ['サーバー', api],
-      ['ゲーム', code ? `${code}${run.settings ? `（景品 下位 ${run.settings.lower}・上位 ${run.settings.upper}・ダブルチャンス ${run.settings.dc}）` : ''}` : '（作れませんでした）'],
+      ['ゲーム', code ? `${code}${run.settings ? `（景品 ${run.settings.prizes}）` : ''}` : '（作れませんでした）'],
       ['参加者', `${players.length} 人（ws ${byTransport.ws}・sse ${byTransport.sse}・poll ${byTransport.poll}）${opt.bots ? ` + 仮想 ${opt.bots} 人` : ''}`],
       ['流れ', `${opt.scenario}${opt.scenario === 'storm' ? `（${opt['storm-at']} 回目のあとで切る。足す待ち ${opt['storm-hold']} ms）` : ''}${driving ? '' : '・進行はしない'}`],
-      ['かかった時間', `${Math.floor(took / 60000)} 分 ${Math.round((took % 60000) / 1000)} 秒（抽選 ${truth.length} 回・モグラ撃退 ${run.quests} 回・虹玉 ${run.wilds} 回）`],
+      ['かかった時間', `${Math.floor(took / 60000)} 分 ${Math.round((took % 60000) / 1000)} 秒（抽選 ${truth.length} 回）`],
     ]),
   )
 
@@ -1247,14 +1131,11 @@ function report(liveAtEnd, loop) {
     ]),
   )
 
-  out.push('', '-- 参加者の操作', '')
+  out.push('', '-- 主催', '')
   out.push(
     table([
       ['送った操作', `${stats.cmds} 通`, `つながらず捨てた ${stats.cmdDropped} · 送れなかった ${stats.cmdFailed}`],
-      ['モグラ撃退の数が届いた', stats.questSent ? `${stats.questOk} / ${stats.questSent}` : '-', '送った数が、そのまま結果になった人'],
-      ['景品の選択', `${stats.choices} 回`, `うち上位チャレンジ ${stats.challenges}`],
-      ['ダブルチャンスのエントリーが届いた', stats.entries ? `${stats.entryOk} / ${stats.entries}` : '-', ''],
-      ['当選者の一覧', run.results ? `${run.results.length} 行` : '-', run.results ? `うち仮想 ${run.results.filter((r) => r.bot).length}` : ''],
+      ['ビンゴした人の一覧', run.results ? `${run.results.length} 行` : '-', run.results ? `うち仮想 ${run.results.filter((r) => r.bot).length}` : ''],
       ['主催の画面の「つながっている数」', run.maxConnected ? `最大 ${run.maxConnected}` : '-', ''],
     ]),
   )

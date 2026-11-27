@@ -74,7 +74,7 @@ function mockPhone(host: HTMLElement, tl: Timeline, mask: number, waiting: reado
   )
   const root = host.lastElementChild as HTMLElement
   const $ = (k: string): HTMLElement => root.querySelector<HTMLElement>(`[data-k="${k}"]`)!
-  const card = new CardView($('card'), { size: 5, speed: tl.speed })
+  const card = new CardView($('card'), { speed: tl.speed })
   card.setCells(CARD5)
   card.setMarks(mask, { waiting })
   const m: Mock = { card, chip: $('chip'), latest: $('latest'), history: $('history'), note: $('note') }
